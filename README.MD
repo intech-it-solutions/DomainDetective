@@ -24,6 +24,7 @@ Most PowerShell checks expose both a fully-prefixed cmdlet and a friendly alias.
 ## What It Covers
 
 - **DNS and infrastructure**: NS, SOA, MX, delegation, reverse DNS, FCrDNS, wildcard DNS, zone transfer, TTL, EDNS, open resolver, DNS over TLS, DNS health, DNS amplification, propagation, trace, and inventory.
+- **DNSSEC**: DnsClientX performs local chain, signature, and denial-proof validation; DomainDetective reports `Secure`, `Insecure`, `Bogus`, or `Indeterminate` without maintaining separate DNSSEC cryptography.
 - **Email authentication and transport**: SPF, DKIM, DMARC, ARC, BIMI, MTA-STS, TLS-RPT, SMTP TLS, STARTTLS, SMTP banner, SMTP auth posture, IMAP/POP3 TLS, open relay, email validation, and mail latency.
 - **Web and certificates**: HTTP posture, certificate analysis, DANE/TLSA, S/MIMEA, static website scans, redirect chains, third-party inventory, header checks, tracker hints, and technology fingerprints.
 - **Registry, routing, and reputation**: WHOIS, RDAP, RPKI, DNSBL, threat intel hooks, VirusTotal helpers, search engine checks, and domain suggestions/search.
@@ -508,12 +509,20 @@ Invoke-DDCertificateInventory `
     -RecentResultTtlHours 24 `
     -IncludeCtSubdomains `
     -VerifyCtSubdomains
+
+# Explicit endpoints can be captured without a domain list. This performs AUTH TLS before the TLS handshake.
+Invoke-DDCertificateInventory `
+    -Endpoint ftps-explicit://ftp.example.com:21 `
+    -DetectServices `
+    -ProbeVantage branch-office `
+    -NoPersist
 ```
 
 CLI:
 
 ```bash
 dotnet run --project DomainDetective.CLI -- CertificateInventoryCapture example.com example.org --include-ct-subdomains --verify-ct-subdomains
+dotnet run --project DomainDetective.CLI -- cert-inventory-capture --endpoint ftps-explicit://ftp.example.com:21 --detect-services --probe-vantage branch-office --no-persist
 dotnet run --project DomainDetective.CLI -- CertificateInventorySummary --since-utc 2026-01-01
 dotnet run --project DomainDetective.CLI -- CertificateInventoryRisk --expiring-within-days 30 --json
 ```
@@ -680,6 +689,16 @@ DKIM analysis exposes indicators such as:
 ### SMTP TLS
 
 SMTP TLS analysis stores the negotiated certificate and reports expiration details and chain validity for each server.
+Direct SMTP, IMAP, and POP3 TLS checks can also pin a backend address while keeping the public hostname for SNI and certificate validation:
+
+```powershell
+$tls = Test-DDEmailSmtpTls -HostName 'mail.example.com' -Port 587 `
+    -ConnectAddress '192.0.2.10' -AddressFamily IPv4
+$tls.Servers | Select-Object HostName, ConnectAddress, RemoteAddress, HostnameMatch, Grade
+```
+
+Use `-AddressFamily IPv4` or `-AddressFamily IPv6` without `-ConnectAddress` to test only one DNS address family. The result keeps both the requested target and the remote address observed after connecting.
+`Test-DDEmailStartTls` accepts the same transport targeting options for STARTTLS advertisement checks, but use the protocol TLS cmdlets when certificate identity and negotiation evidence are required.
 
 ### HTTP Security Headers
 
@@ -850,7 +869,7 @@ using DnsClientX;
 var hc = new DomainDetective.DomainHealthCheck();
 hc.DnsEndpoints.Add(DnsEndpoint.CloudflareWireFormat);
 hc.DnsEndpoints.Add(DnsEndpoint.Google);
-hc.MultiResolverStrategy = DomainDetective.MultiResolverStrategy.FirstSuccess;
+hc.MultiResolverStrategy = MultiResolverStrategy.FirstSuccess;
 
 await hc.Verify("example.com", new[] { DomainDetective.HealthCheckType.SPF, DomainDetective.HealthCheckType.DNSSEC });
 
