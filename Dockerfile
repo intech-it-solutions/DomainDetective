@@ -27,7 +27,7 @@ RUN printf '%s\n' \
   '		file_server' \
   '	}' \
   '	handle {' \
-  '		redir /tools/ 302' \
+  '		redir * /tools/ 302' \
   '	}' \
   '}' > /app/Caddyfile \
  && caddy validate --config /app/Caddyfile --adapter caddyfile
