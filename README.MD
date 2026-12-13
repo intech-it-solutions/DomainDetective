@@ -1,15 +1,21 @@
 [![.NET Tests](https://github.com/EvotecIT/DomainDetective/actions/workflows/dotnet-tests.yml/badge.svg)](https://github.com/EvotecIT/DomainDetective/actions/workflows/dotnet-tests.yml)
 [![PowerShell Tests](https://github.com/EvotecIT/DomainDetective/actions/workflows/powershell-tests.yml/badge.svg)](https://github.com/EvotecIT/DomainDetective/actions/workflows/powershell-tests.yml)
-[![codecov](https://codecov.io/gh/EvotecIT/DomainDetective/branch/master/graph/badge.svg)](https://codecov.io/gh/EvotecIT/DomainDetective)
 [![Discord](https://img.shields.io/discord/508328927853281280?style=flat-square&label=discord%20chat)](https://evo.yt/discord)
 
 # DomainDetective
 
-DomainDetective is a domain, DNS, email, web, and certificate security toolkit for people who want repeatable checks instead of one-off website lookups. It is built around the same analysis engine and exposed through three entry points:
+**Every domain leaves evidence.** DomainDetective reads what a domain publishes about its mail, DNS, certificates and web security, then tells you what is broken and how to fix it. It runs the same analysis engine from your browser, PowerShell, the CLI and .NET.
 
-- A C# library for custom automation and integrations
-- A PowerShell module for operational scripts and reporting
-- A .NET CLI for wizard-driven scans, batch usage, artifacts, and report generation
+[Website](https://domaindetective.dev/) · [Browser tools](https://domaindetective.dev/tools/) · [Documentation](https://domaindetective.dev/docs/) · [Roadmap](https://domaindetective.dev/roadmap/) · [DnsClientX](https://domaindetective.dev/dnsclientx/) · [Discord](https://evo.yt/discord)
+
+- **115+ protocol checks** across SPF, DKIM, DMARC, ARC, BIMI, MTA-STS, TLS-RPT, DNSSEC, DANE, CAA, certificates, HTTP security headers, RDAP, blocklists, Certificate Transparency and more.
+- **Evidence, not a score.** Every finding carries the record it came from, the RFC behind it and the change to make. Overviews lead with a verdict and the three things to fix first.
+- **Four surfaces, one engine.** 27 [website tools](https://domaindetective.dev/tools/), 20 of them running in your browser through DNS-over-HTTPS, 150+ `Test-DD*` PowerShell cmdlets, a .NET library and a CLI.
+- **Reports people read.** Word, Excel, HTML and Markdown exports built on [OfficeIMO](https://officeimo.com/) and [HtmlForgeX](https://htmlforgex.com/).
+- **Open source and private.** MIT licensed. The website has no cookies or analytics and never stores lookups.
+
+> [!NOTE]
+> DomainDetective is preparing its first public NuGet and PowerShell Gallery release. Until then, use the [browser tools](https://domaindetective.dev/tools/) or [build from source](#build-and-test). DNS resolution is handled by [DnsClientX](https://github.com/EvotecIT/DnsClientX), which is already published.
 
 ## Choose Your Interface
 
@@ -26,10 +32,11 @@ Most PowerShell checks expose both a fully-prefixed cmdlet and a friendly alias.
 - **DNS and infrastructure**: NS, SOA, MX, delegation, reverse DNS, FCrDNS, wildcard DNS, zone transfer, TTL, EDNS, open resolver, DNS over TLS, DNS health, DNS amplification, propagation, trace, and inventory.
 - **DNSSEC**: DnsClientX performs local chain, signature, and denial-proof validation; DomainDetective reports `Secure`, `Insecure`, `Bogus`, or `Indeterminate` without maintaining separate DNSSEC cryptography.
 - **Email authentication and transport**: SPF, DKIM, DMARC, ARC, BIMI, MTA-STS, TLS-RPT, SMTP TLS, STARTTLS, SMTP banner, SMTP auth posture, IMAP/POP3 TLS, open relay, email validation, and mail latency.
+- **Message analysis**: [offline header and original MIME analysis](Docs/MailMessageAnalysis.md), authentication provenance, full Public Suffix List alignment, route/TLS evidence, DKIM and ARC cryptographic verification, Exchange/filter diagnostics, browser analysis, and message reports.
 - **Web and certificates**: HTTP posture, certificate analysis, DANE/TLSA, S/MIMEA, static website scans, redirect chains, third-party inventory, header checks, tracker hints, and technology fingerprints.
 - **Registry, routing, and reputation**: WHOIS, RDAP, RPKI, DNSBL, threat intel hooks, VirusTotal helpers, search engine checks, and domain suggestions/search.
 - **Discovery and exposure**: CT timeline, subdomain discovery, certificate inventory, autodiscover, security.txt, contact TXT, directory exposure, and identity provider hints.
-- **Outputs and reporting**: JSON, HTML, Word, Excel, Markdown, and MarkdownHtml, plus JSON artifacts for repeated runs and time-series stores. PDF is planned through OfficeIMO once the dependency-free package path is available.
+- **Outputs and reporting**: JSON, HTML, Word, PDF, Excel, Markdown, and MarkdownHtml, plus JSON artifacts for repeated runs and time-series stores. PDF uses the same assessment document as Word through OfficeIMO conversion.
 
 ## How It Fits Together
 
@@ -39,18 +46,19 @@ flowchart LR
     B["CLI"] --> D
     C["C# library"] --> D
     D --> E["Views and JSON"]
-    D --> F["Reports: HTML, Word, Excel, Markdown"]
+    D --> F["Reports: HTML, Word, PDF, Excel, Markdown"]
     D --> G["Artifacts: scan.json, metrics.json, progress.jsonl"]
     D --> H["Stores: DMARC Aggregate, TLS-RPT, registration, cert inventory"]
 ```
 
 ## Website and Online Tools
 
-The repository also includes the public website and the online tools experience:
+This repository also contains [domaindetective.dev](https://domaindetective.dev/):
 
-- `Website` builds the static marketing/docs/API site into `Website/_site`
-- `DomainDetective.Website` contains the Blazor WebAssembly tools app that is published into `Website/_site/tools`
-- `DomainDetective.OnlineHost` serves the built site and exposes same-origin `/tool-api` endpoints for checks that browsers cannot perform directly
+- `Website` is the PowerForge static site. It renders every page, including the tools hub and one static page per browser tool, generated from `ToolRegistry` into `Website/data/tools-catalog.json` and `Website/content/pages/tools`. `ToolCatalogTests` fails if they drift.
+- `DomainDetective.Website` is the Blazor WebAssembly engine. It mounts into each tool page's `#dd-tool-root` and replaces the static form when it has loaded; until then, `Website/static/js/quickscan.js` answers submits with a DNS-over-HTTPS first look.
+- `DomainDetective.Toolbox` holds the tool components, the overview verdict and the result checklists.
+- `DomainDetective.OnlineHost` serves the built site and adds same-origin `/tool-api` endpoints for checks browsers cannot run themselves.
 
 Build the full website stack:
 
@@ -64,25 +72,26 @@ Run the website regression suite:
 dotnet test ./DomainDetective.Website.Tests/DomainDetective.Website.Tests.csproj --configuration Release --framework net10.0
 ```
 
+After changing `ToolRegistry`, regenerate the catalog and tool pages:
+
+```powershell
+$env:DD_UPDATE_TOOL_CATALOG = '1'
+dotnet test ./DomainDetective.Website.Tests/DomainDetective.Website.Tests.csproj --filter ToolCatalogTests
+```
+
 Run the local online host after the build:
 
 ```powershell
 dotnet run --project ./DomainDetective.OnlineHost/DomainDetective.OnlineHost.csproj --urls http://localhost:8097
 ```
 
-Then open:
-
-- `http://localhost:8097/` for the static site
-- `http://localhost:8097/tools/` for the online tools
-- `http://localhost:8097/tool-api/health` to confirm the hosted analysis API is available
+Then open `http://localhost:8097/` for the site, `http://localhost:8097/tools/` for the browser tools and `http://localhost:8097/tool-api/health` for the hosted analysis API.
 
 Why the host matters:
 
-- DNS-style lookups can run directly in the browser through DNS-over-HTTPS
-- HTTP header inspection, `security.txt`, certificate analysis, and some richer probes need a hosted backend because browsers cannot reliably inspect remote TLS handshakes or arbitrary cross-origin responses
-- Hosted-first checks include HTTP headers, `security.txt`, certificate analysis, MTA-STS policy retrieval, RDAP, and BIMI indicator/logo fetches
-- A static-only deployment such as GitHub Pages will publish the site, but it will not provide `/tool-api`
-- Production deployments should serve the site through `DomainDetective.OnlineHost` or an equivalent reverse proxy/application host that exposes the same `/tool-api` endpoints
+- DNS lookups run directly in the browser through DNS-over-HTTPS.
+- HTTP headers, `security.txt`, certificate analysis, MTA-STS policy retrieval, RDAP and BIMI indicator fetches need a backend, because browsers cannot inspect remote TLS handshakes or arbitrary cross-origin responses.
+- A static-only deployment such as GitHub Pages publishes the site and the browser-safe checks but not `/tool-api`; those tools show the matching PowerShell and CLI commands instead.
 
 ### Website PR Checklist
 
@@ -119,7 +128,7 @@ Compose multi-check reports from pipeline output:
 ```powershell
 Import-Module ./Module/DomainDetective.psd1 -Force
 
-Export-DDSecurityReport -ExportFormat Word -ExportPath ".\artifacts\example-email-auth.docx" {
+Export-DDSecurityReport -ExportFormat Word,Pdf -ExportPath ".\artifacts\example-email-auth.docx" {
     Test-EmailSpf -DomainName "example.com"
     Test-EmailDkim -DomainName "example.com"
     Test-EmailDmarc -DomainName "example.com"
@@ -241,7 +250,7 @@ await healthCheck.Verify("example.com");
 | `Test-DnsPropagation` | Query propagation across multiple resolvers |
 | `Test-DesiredState` | Compare a domain to an organization baseline |
 | `Invoke-DDCertificateInventory` | Capture certificate inventory snapshots |
-| `Export-DDSecurityReport` | Build HTML, Word, Excel, or Markdown reports from checks |
+| `Export-DDSecurityReport` | Build HTML, Word, PDF, Excel, or Markdown reports from checks |
 
 ### CLI
 
@@ -270,15 +279,10 @@ await healthCheck.Verify("example.com");
 
 ### Report Ordering
 
-- `DomainOrder`: `Alphabetical` or `Input`
-- `SectionOrderMode`: `Canonical`, `Input`, or `Custom`
-- `SectionOrder`: explicit section keys when using `Custom`
+`DomainOrder` accepts `Alphabetical` or `Input`. Assessment reports use canonical check ordering within each area.
+Nondefault scope, custom section order, legacy metadata other than Title, branding and Excel Dashboard overrides
+are rejected before export.
 
-Canonical per-domain section order:
-
-`MX`, `SPF`, `DKIM`, `DMARC`, `DMARC Aggregate`, `ARC`, `BIMI`, `DNSBL`, `RPKI`, `Registration`, `NS`, `SOA`, `TTL`, `ZoneTransfer`, `Wildcard`, `CAA`, `Classification`, `MTA-STS`, `TLS-RPT`, `TLS-RPT Reports`, `MAILTLS`, `DNSSEC`, `DANE`
-
-Executive summary columns remain canonical across formats; ordering affects per-domain sections only.
 
 ## Available Cmdlets and Aliases
 
@@ -463,7 +467,7 @@ Test-DomainHealth -DomainName "example.com" -ExportFormat Html -ExportPath ".\Re
 CLI:
 
 ```bash
-dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format word --output ./Reports/example.docx
+dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format word,pdf --output ./Reports/example.docx
 ```
 
 Use this path when you want a broad posture report covering DNS, email, web, certificates, and selected discovery sections.
@@ -540,6 +544,15 @@ dotnet run --project DomainDetective.CLI -- ImportRegistrationSnapshot example.c
 dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format html --store-path ./Store
 ```
 
+DMARC and TLS-RPT imports limit each expanded report to 50 MiB by default. IMAP snapshot imports also limit decoded attachments to 50 MiB and downloaded messages to 100 MiB. Set `--max-uncompressed-mb`, `--max-attachment-mb` or `--max-message-mb` for the corresponding boundary; `0` explicitly permits an unlimited size.
+
+PowerShell summary and snapshot commands expose `MaxUncompressedMb`. IMAP snapshot commands also expose `MaxAttachmentMb` and `MaxMessageMb`. For a trusted larger report:
+
+```powershell
+Import-DDDmarcReport -Path ./report.xml.gz -MaxUncompressedMb 100
+Import-DDEmailTlsRpt -Path ./report.json.gz -MaxUncompressedMb 100
+```
+
 ## Reports and Artifacts
 
 ### Output Formats
@@ -552,7 +565,19 @@ dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format 
 | Markdown | Lightweight document output |
 | MarkdownHtml | HTML generated from the Markdown-style layout |
 | JSON | Best for automation and downstream tooling |
-| PDF | Planned through OfficeIMO PDF after the dependency-free package path is available |
+| PDF | Paper assessment converted from the same Word document through OfficeIMO |
+
+Combine formats with repeated flags or commas; one scan produces one artifact run and all requested reports:
+
+```bash
+dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format word --format pdf --output ./Reports/example.docx
+dotnet run --project DomainDetective.CLI -- GenerateReport example.com --format html,pdf --theme dark --output ./Reports/example.html
+```
+
+Word and PDF share one document build. A supplied file path provides the base name; each format gets its own
+extension. HTML theme options apply to the HTML member of a combined export. There is no separate PDF switch.
+In a multi-format batch, MarkdownHtml uses `<base>.markdown.html` with a `<base>.markdown.md` sidecar,
+leaving `<base>.html` and `<base>.md` for HTML and Markdown. Single-format filenames are unchanged.
 
 ### Artifact Layout
 
@@ -582,7 +607,7 @@ Import-Module ./Module/DomainDetective.psd1 -Force
 $spf = Test-DDEmailSpfRecord -DomainName "evotec.pl"
 $dnsbl = Test-DDDnsBlacklist -NameOrIpAddress "evotec.pl"
 
-($spf + $dnsbl) | Export-DDSecurityReport -Scope Detailed -ExportFormat Word -ExportPath .\Reports -OpenReport
+($spf + $dnsbl) | Export-DDSecurityReport -ExportFormat Word,Pdf -ExportPath .\Reports -OpenReport
 ```
 
 Or use an inline script block:
@@ -590,7 +615,7 @@ Or use an inline script block:
 ```powershell
 Import-Module ./Module/DomainDetective.psd1 -Force
 
-Export-DDSecurityReport -Scope Detailed -ExportFormat Markdown -ExportPath .\Reports {
+Export-DDSecurityReport -ExportFormat Markdown -ExportPath .\Reports {
     Test-DDEmailSpfRecord -DomainName "evotec.pl","evotec.xyz"
     Test-DDEmailDkimRecord -DomainName "evotec.pl","evotec.xyz"
     Test-DDEmailDmarcRecord -DomainName "evotec.pl","evotec.xyz"
@@ -599,16 +624,16 @@ Export-DDSecurityReport -Scope Detailed -ExportFormat Markdown -ExportPath .\Rep
 }
 ```
 
-Metadata can be set globally:
+The report title can be set globally:
 
 ```powershell
-Set-DDExportOptions -Title "Evotec - Q3 Portfolio Review" -Subject "Executive summary and remediation plan" -Category "Email Security" -Keywords "SPF,DKIM,DMARC" -Creator "Evotec"
+Set-DDExportOptions -Title "Evotec - Q3 Portfolio Review"
 ```
 
 Or per report:
 
 ```powershell
-Export-DDSecurityReport -ExportFormat Word -Title "Evotec - MX Review" -Subject "MX and transport policies"
+Export-DDSecurityReport -ExportFormat Word,Pdf -Title "Evotec - MX Review"
 ```
 
 ## Configuration Notes
@@ -672,6 +697,21 @@ Certificate analysis includes:
 - optional TLS negotiation details when capture is enabled
 - optional revocation skipping via `SkipRevocation`
 
+Inspecting a supplied certificate with `AnalyzeCertificate` is offline. It reads certificate metadata and expiration without building a system chain or contacting AIA, revocation or CT endpoints. Chain trust and hostname matching remain unassessed; `ChainValidationPerformed` and `HostnameValidationPerformed` identify those boundaries.
+
+```csharp
+using var analysis = new CertificateAnalysis();
+await analysis.AnalyzeCertificate(certificate);
+```
+
+Use `AnalyzeCertificateWithEnrichment` to permit network-backed chain building and configured revocation/CT enrichment. System chain building may retrieve missing issuers through AIA. Existing capture and revocation settings control enrichment.
+
+```csharp
+await analysis.AnalyzeCertificateWithEnrichment(certificate);
+```
+
+The caller retains ownership of the supplied certificate. The analysis owns its copies and releases them when reused or disposed; copied inventory/report views retain independent certificate state.
+
 Combined website checks return a single summary object:
 
 ```powershell
@@ -723,7 +763,7 @@ DomainDetective.PowerShell/     Compiled PowerShell cmdlets
 DomainDetective.CLI/            Spectre.Console CLI and wizard
 DomainDetective.Reports/        Shared reporting abstractions and dispatch
 DomainDetective.Reports.Html/   HTML composition reports
-DomainDetective.Reports.Office/ Word and Excel reports
+DomainDetective.Reports.Office/ Word, PDF and Excel reports
 DomainDetective.Reports.Markdown/ Markdown and MarkdownHtml reports
 DomainDetective.Example/        C# usage samples
 Module/                         Importable module manifest, scripts, and PowerShell examples
@@ -753,66 +793,55 @@ pwsh ./Module/DomainDetective.Tests.ps1
 
 ## Packaging and Publish
 
-`Build/project.build.json` follows the shared PSPublishModule project-build schema and is the source of truth for NuGet package selection, version tracks, signing, and publish/release defaults. `Build/cli.build.json` keeps the CLI runtime matrix used by the local CLI publish wrapper.
-
-The PSPublishModule wrapper requires PSPublishModule to be available in the running PowerShell session:
+`Module/Build/Build-Module.ps1` builds and publishes the NuGet packages and PowerShell module together. It requires PSPublishModule 3.0.158 or later:
 
 ```powershell
-Install-Module PSPublishModule -Scope CurrentUser
+Install-Module PSPublishModule -MinimumVersion 3.0.158 -Scope CurrentUser -Force
 ```
 
-NuGet packages:
+Build the packages, module, and release staging files without publishing:
 
 ```powershell
-pwsh ./Build/Build-NuGet.ps1 -Version 0.2.0
+pwsh ./Module/Build/Build-Module.ps1 -RunMode Build -SignModule:$false
 ```
 
-CLI publish artifacts:
+Refresh only the source module manifest:
 
 ```powershell
-pwsh ./Build/Publish-CLI.ps1 -Version 0.2.0
+pwsh ./Module/Build/Build-Module.ps1 -RunMode Manifest
 ```
 
-Run the schema-driven NuGet/release pipeline through the PSPublishModule wrapper:
+Publish a coordinated release:
+
+```powershell
+pwsh ./Module/Build/Build-Module.ps1 -RunMode Publish -SignModule:$true
+```
+
+`Build/project.build.json` selects the eight NuGet packages and resolves one three-part version in the `1.0.x` series. The build aligns their versions and internal package references, then synchronizes the PowerShell module, its binary project, and the CLI project to that version. The library packages move from the `0.2.x` series to the module's `1.0.x` series.
+
+Publish mode sends the packages to NuGet, the module to PowerShell Gallery, and their artifacts to one GitHub release tagged `DomainDetective-v<version>`. GitHub generates release notes from repository history. Publication runs in that order; if a service fails, earlier uploads may already have completed.
+
+The coordinated wrapper accepts `-NuGetApiKeyPath`, `-PowerShellGalleryApiKeyPath`, and `-GitHubApiKeyPath`. Credentials are read when publishing is enabled. `-SignModule` controls module signing; NuGet signing uses the project configuration. Signed publication requires the configured certificates.
+
+For package-only planning and builds, use the shared project-build wrapper. Its standalone publishing options resolve credentials from `NUGET_API_KEY` and `GITHUB_TOKEN`:
 
 ```powershell
 pwsh ./Build/Build-Project.ps1 -Plan
 pwsh ./Build/Build-Project.ps1 -Build
 ```
 
-The wrapper is intentionally small and delegates to PSPublishModule:
+`Build/cli.build.json` keeps the separate CLI runtime matrix and selects the .NET 8 target for runtime artifacts. After resolving the release version, publish CLI runtime artifacts with the same exact version:
 
 ```powershell
-Invoke-ProjectBuild -ConfigPath .\Build\project.build.json -Plan
-Invoke-ProjectBuild -ConfigPath .\Build\project.build.json -Build
+pwsh ./Build/Publish-CLI.ps1 -Version 1.0.0
 ```
 
-NuGet and GitHub publish credentials are resolved from `NUGET_API_KEY` and `GITHUB_TOKEN` when publishing is enabled.
+Outputs are staged under `Artifacts`:
 
-Preview the plan without executing:
-
-```powershell
-pwsh ./Build/Build-Project.ps1 -Plan
-```
-
-Write the resolved plan to a file:
-
-```powershell
-pwsh ./Build/Build-Project.ps1 -Plan -PlanPath .\Artifacts\ProjectBuild\custom-build-plan.json
-```
-
-Enable publish actions explicitly when needed:
-
-```powershell
-pwsh ./Build/Build-Project.ps1 -Build -PublishNuget
-pwsh ./Build/Build-Project.ps1 -PublishGitHub
-```
-
-Outputs are staged under `Artifacts/ProjectBuild`:
-
-- `Artifacts/ProjectBuild/NuGet` for `.nupkg` files
 - `Artifacts/ProjectBuild/packages` for PSPublishModule project-build packages
 - `Artifacts/ProjectBuild/releases` for PSPublishModule release archives
+- `Artifacts/Unpacked` and `Artifacts/Packed` for module artifacts
+- `Artifacts/UploadReady` for coordinated packages, the module archive, checksums, and release metadata
 - `Artifacts/ProjectBuild/CLI/<runtime>` for published CLI folders
 - `Artifacts/ProjectBuild/CLI/*.zip` for runtime archives when zipping is enabled
 - `Artifacts/ProjectBuild/build.plan.json` for the default resolved build plan
@@ -918,8 +947,57 @@ If you just want one-off web lookups instead of local automation, common alterna
 
 ## Roadmap
 
-See [`TODO.md`](./TODO.md) for the current backlog and roadmap.
+The [public roadmap](https://domaindetective.dev/roadmap/) shows what is being worked on now, next and under exploration for DomainDetective, the browser tools and DnsClientX. The engineering backlog and qualification gaps live in [`TODO.md`](./TODO.md).
+
+## Part of the Evotec toolkit
+
+DomainDetective is built on other open-source Evotec projects:
+
+- [DnsClientX](https://github.com/EvotecIT/DnsClientX) resolves every DNS query, over UDP, TCP, DoT, DoH, DoH3 and DoQ, with local DNSSEC validation.
+- [OfficeIMO](https://officeimo.com/) writes the Word and Excel reports.
+- [HtmlForgeX](https://htmlforgex.com/) renders the HTML reports.
+
+Related tools: [ChartForgeX](https://chartforgex.com/), [CodeGlyphX](https://codeglyphx.com/), [TestimoX](https://testimox.com/) for Active Directory security, and [more on evotec.xyz](https://evotec.xyz/products/).
 
 ## Contributing
 
 Issues, ideas, and pull requests are welcome. If you are not sure where to start, open an issue with the scenario you are trying to automate or the analysis gap you want covered.
+
+### Batch health checks in .NET
+
+`DomainHealthCheck.VerifyBatchAsync` admits domains as workers become available and returns results in input order. `MaxDomainParallelism` limits active domain runs. Check or factory failures appear in each result's `Error`; caller cancellation stops admission and drains active workers.
+
+See [Running domain checks efficiently](Docs/PERFORMANCE.MD) for shared work, recursive DNS limits, per-analysis budgets, and incomplete-coverage fields.
+
+Dispose each returned `DomainHealthCheckRun` to release library-created health checks. A custom `healthCheckFactory` supplies independent instances and retains ownership of them; disposing a batch result leaves those instances available to the caller. If input enumeration or cancellation prevents a result list from being returned, the library releases its own instances after workers finish.
+
+```csharp
+var runs = await DomainHealthCheck.VerifyBatchAsync(domains,
+    new[] { HealthCheckType.DMARC, HealthCheckType.SPF },
+    executionOptions: new HealthCheckExecutionOptions { MaxDomainParallelism = 4 },
+    cancellationToken: cancellationToken);
+try {
+    foreach (var run in runs) {
+        Console.WriteLine($"{run.DomainName}: {run.Error?.Message ?? "completed"}");
+    }
+} finally {
+    foreach (var run in runs) {
+        run.Dispose();
+    }
+}
+```
+
+For large inputs, `ProcessBatchAsync` passes each completed result to an asynchronous callback and releases library-created health checks when that callback completes. It retains no complete result list. The callback occupies a domain slot until it finishes, so slow output processing also bounds admission. Callbacks may run concurrently; use `MaxDomainParallelism = 1` when the destination needs sequential access. Results are processed as checks complete, rather than in input order.
+
+```csharp
+await DomainHealthCheck.ProcessBatchAsync(domains,
+    (run, token) => {
+        Console.WriteLine($"{run.DomainName}: {run.Error?.Message ?? "completed"}");
+        return Task.CompletedTask;
+    },
+    new[] { HealthCheckType.DMARC, HealthCheckType.SPF },
+    executionOptions: new HealthCheckExecutionOptions { MaxDomainParallelism = 4 },
+    cancellationToken: cancellationToken);
+```
+
+Copy observations needed later while the callback is active. Factory-supplied health checks remain caller owned in this route too. A callback failure stops new admission, cancels and drains active checks, and propagates to the caller.

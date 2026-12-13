@@ -34,10 +34,14 @@ public static partial class Converters
                 Grade = r.GradeLevel,
                 CertificateValid = r.CertificateValid,
                 ChainValid = r.ChainValid,
+                ChainKeys = CertificateChainKeyInspector.DescribeKeys(r.Chain),
+                PostQuantumKeyExchange = r.PostQuantumKeyExchange,
                 DaysToExpire = r.DaysToExpire,
                 IsExpired = r.IsExpired,
                 Protocol = r.Protocol.ToString(),
                 SupportsTls13 = r.SupportsTls13,
+                ProtocolSupportComplete = r.ProtocolSupportComplete,
+                LegacyProtocolSupportComplete = r.LegacyProtocolSupportComplete,
                 Tls13Used = r.Tls13Used,
                 HostnameMatch = r.HostnameMatch,
                 CipherAlgorithm = r.CipherAlgorithm.ToString(),
@@ -142,6 +146,10 @@ public class MailTlsServerInfo
     public bool CertificateValid { get; set; }
     /// <summary>True when chain validates without errors.</summary>
     public bool ChainValid { get; set; }
+    /// <summary>Keys of the presented chain, server certificate first, such as "RSA 2048 › EC P-256". Information only: the Chrome P-256 CA key verdict applies to HTTPS website certificates, not to this protocol.</summary>
+    public string ChainKeys { get; set; } = string.Empty;
+    /// <summary>Post-quantum readiness: whether the server negotiates X25519MLKEM768, the TLS versions it accepts and whether its certificate key is classical. Information only.</summary>
+    public PostQuantumKeyExchange PostQuantumKeyExchange { get; set; } = PostQuantumKeyExchange.NotEvaluated;
     /// <summary>Days until certificate expiration (negative when expired).</summary>
     public int DaysToExpire { get; set; }
     /// <summary>True when the certificate is expired.</summary>
@@ -150,6 +158,10 @@ public class MailTlsServerInfo
     public string Protocol { get; set; } = null!;
     /// <summary>True when server supports TLS 1.3.</summary>
     public bool SupportsTls13 { get; set; }
+    /// <summary>Whether the server's auxiliary TLS protocol checks completed within their budget.</summary>
+    public bool ProtocolSupportComplete { get; set; }
+    /// <summary>Whether both legacy TLS version probes completed conclusively.</summary>
+    public bool LegacyProtocolSupportComplete { get; set; }
     /// <summary>True when TLS 1.3 was used for the connection.</summary>
     public bool Tls13Used { get; set; }
     /// <summary>True when certificate hostname matches the server name.</summary>

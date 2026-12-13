@@ -17,7 +17,7 @@ namespace DomainDetective {
     /// <para>Part of the DomainDetective project.</para>
     public partial class DomainHealthCheck : Settings, IDisposable {
         private PublicSuffixList _publicSuffixList;
-        private const string DefaultPublicSuffixListUrl = "https://raw.githubusercontent.com/EvotecIT/DomainDetective/refs/heads/master/Data/public_suffix_list.dat";
+        private const string DefaultPublicSuffixListUrl = "https://publicsuffix.org/list/public_suffix_list.dat";
 
         /// <summary>
         /// Serialization settings used when persisting analysis data.
@@ -269,6 +269,9 @@ namespace DomainDetective {
         /// <value>HTTP endpoint validation results.</value>
         public HttpAnalysis HttpAnalysis { get; private set; } = new HttpAnalysis();
 
+        /// <summary>Plain HTTP evidence collected by a combined run when requested in its execution options.</summary>
+        public HttpAnalysis PlainHttpAnalysis { get; private set; } = new HttpAnalysis();
+
         /// <summary>
         /// Gets the HPKP analysis.
         /// </summary>
@@ -411,6 +414,10 @@ namespace DomainDetective {
         /// <value>Multi-resolver DNS visibility summaries (per record type).</value>
         public DnsPropagationSetAnalysis DnsPropagationSet { get; private set; } = new DnsPropagationSetAnalysis();
 
+        /// <summary>Gets the DNS resolver assessment.</summary>
+        /// <value>How a set of recursive resolvers answer for the domain, with blocked, failed and missing replies.</value>
+        public DnsResolverAssessmentAnalysis DnsResolverAssessment { get; private set; } = new DnsResolverAssessmentAnalysis();
+
         /// <summary>Gets the cached mail domain classification result.</summary>
         /// <value>Best-effort classification of the domain's mail posture.</value>
         public MailDomainClassificationResult? MailDomainClassification { get; private set; }
@@ -435,17 +442,11 @@ namespace DomainDetective {
             DnsEndpoint = dnsEndpoint;
             DnsSelectionStrategy = DnsSelectionStrategy.First;
 
-            var resourceStream = typeof(DomainHealthCheck).Assembly.GetManifestResourceStream("DomainDetective.public_suffix_list.dat");
-            if (resourceStream != null) {
-                using var reader = resourceStream;
-                _publicSuffixList = PublicSuffixList.Load(reader);
-            } else {
-                _publicSuffixList = new PublicSuffixList();
-            }
+            _publicSuffixList = _bundledPublicSuffixList.Value;
 
             var preloadPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hsts_preload.json.gz");
             if (File.Exists(preloadPath)) {
-                HttpAnalysis.LoadHstsPreloadList(preloadPath);
+                HttpAnalysis.EnsureHstsPreloadListLoaded(preloadPath);
             }
 
             DmarcAnalysis.DnsConfiguration = DnsConfiguration;
@@ -550,9 +551,10 @@ namespace DomainDetective {
             TyposquattingAnalysis.PublicSuffixList = _publicSuffixList;
         }
 
-        /// <summary>Releases the reusable DNS resolver owned by this health-check instance.</summary>
+        /// <summary>Releases the DNS resolver and certificate copies owned by this health-check instance.</summary>
         public void Dispose() {
             DnsConfiguration.Dispose();
+            CertificateAnalysis?.Dispose();
         }
 
     }}

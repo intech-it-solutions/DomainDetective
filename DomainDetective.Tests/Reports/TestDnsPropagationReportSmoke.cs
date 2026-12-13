@@ -73,7 +73,7 @@ public class TestDnsPropagationReportSmoke
     }
 
     [Fact]
-    public void Html_Document_Renders_DnsPropagation()
+    public void Html_Renders_DnsPropagation()
     {
         var domain = "example.org";
         var items = new List<object>
@@ -85,10 +85,10 @@ public class TestDnsPropagationReportSmoke
         var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".html");
         try
         {
-            HtmlCompositionReport.Generate(tmp, items, ReportScope.Minimal, profile: HtmlProfile.Document);
+            HtmlCompositionReport.Generate(tmp, items, ReportScope.Minimal);
             var html = File.ReadAllText(tmp);
             Assert.Contains("DNS Propagation", html, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("World map", html, StringComparison.OrdinalIgnoreCase);
+
         }
         finally
         {
@@ -109,9 +109,11 @@ public class TestDnsPropagationReportSmoke
         var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".xlsx");
         try
         {
-            ExcelCompositionReport.Generate(tmp, items, ReportScope.Minimal, profile: ExcelProfile.Workbook);
-            Assert.True(File.Exists(tmp));
-            Assert.True(new FileInfo(tmp).Length > 0);
+            AssessmentExcelReport.Generate(tmp, DomainDetective.Reports.DomainAssessmentBuilder.Build(items));
+            var text = ReportArtifactText.Read(tmp);
+            Assert.Contains("1.1.1.1", text);
+            Assert.Contains("9.9.9.9", text);
+            Assert.Contains("timeout", text, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -119,4 +121,3 @@ public class TestDnsPropagationReportSmoke
         }
     }
 }
-

@@ -12,7 +12,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="daneRecord">TLSA record text.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task CheckDANE(string daneRecord, CancellationToken cancellationToken = default) {
+        public Task CheckDANE(string daneRecord, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DANE, () => CheckDANEDirectCore(daneRecord, cancellationToken), cancellationToken);
+
+        private async Task CheckDANEDirectCore(string daneRecord, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             await DaneAnalysis.AnalyzeDANERecords(new List<DnsAnswer> {
                 new DnsAnswer {
@@ -26,7 +29,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="daneRecords">Collection of TLSA record texts.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task CheckDANE(IEnumerable<string> daneRecords, CancellationToken cancellationToken = default) {
+        public Task CheckDANE(IEnumerable<string> daneRecords, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DANE, () => CheckDANEDirectCore(daneRecords, cancellationToken), cancellationToken);
+
+        private async Task CheckDANEDirectCore(IEnumerable<string> daneRecords, CancellationToken cancellationToken = default) {
             cancellationToken.ThrowIfCancellationRequested();
             var answers = daneRecords.Select(record => new DnsAnswer {
                 DataRaw = record
@@ -41,7 +47,13 @@ namespace DomainDetective {
         /// <param name="domainName">Domain to query.</param>
         /// <param name="ports">Ports to check for DANE.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyDANE(string domainName, int[] ports, CancellationToken cancellationToken = default) {
+        public Task VerifyDANE(string domainName, int[] ports, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DANE, () => VerifyDANEDirectCore(domainName, ports, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private Task VerifyDANEDirectCore(string domainName, int[] ports, CancellationToken cancellationToken = default) =>
+            VerifyDanePortsAsync(domainName, ports, cancellationToken, false);
+
+        private async Task VerifyDanePortsAsync(string domainName, int[] ports, CancellationToken cancellationToken, bool includeMxSmtp) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -58,19 +70,31 @@ namespace DomainDetective {
             DaneAnalysis = new DANEAnalysis();
             DaneAnalysis.Subject = domainName;
             DaneAnalysis.QueryDnsOverride = DaneDnsOverride;
-            using var _collector = AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: domainName);
             var allDaneRecords = new List<DnsAnswer>();
-            _logger.WriteVerbose("Probing TLSA for {0} on ports: {1}", domainName, string.Join(", ", ports));
-            foreach (var port in ports) {
-                cancellationToken.ThrowIfCancellationRequested();
-                var query = CreateServiceQuery(port, domainName);
-                ValidateServiceQueryProtocol(query);
-                if (!DaneAnalysis.QueriedNames.Contains(query, StringComparer.OrdinalIgnoreCase))
-                    DaneAnalysis.QueriedNames.Add(query);
-                if (!DaneAnalysis.QueriedPorts.Contains(port))
-                    DaneAnalysis.QueriedPorts.Add(port);
-                var dane = await QueryDaneDns(query, cancellationToken);
-                allDaneRecords.AddRange(dane);
+            var secureAliases = new Dictionary<string, (string? Target, bool Failed)>(StringComparer.OrdinalIgnoreCase);
+            using (AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: domainName)) {
+                _logger.WriteVerbose("Probing TLSA for {0} on ports: {1}", domainName, string.Join(", ", ports));
+                foreach (var port in ports) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var query = CreateServiceQuery(port, domainName);
+                    ValidateServiceQueryProtocol(query);
+                    if (!DaneAnalysis.QueriedPorts.Contains(port))
+                        DaneAnalysis.QueriedPorts.Add(port);
+                    var dane = await QueryDaneServiceAsync(domainName, port, secureAliases, cancellationToken);
+                    allDaneRecords.AddRange(dane);
+                }
+                if (includeMxSmtp) {
+                    var mx = await QueryDaneMxDns(domainName, cancellationToken).ConfigureAwait(false);
+                    foreach (var host in CertificateAnalysis.ExtractMxHosts(mx).Distinct(StringComparer.OrdinalIgnoreCase)) {
+                        if (string.IsNullOrWhiteSpace(host) || host.TrimEnd('.').Length == 0) { continue; }
+                        if (!DaneAnalysis.QueriedPorts.Contains(25)) { DaneAnalysis.QueriedPorts.Add(25); }
+                        if (!DaneAnalysis.QueriedServiceTypes.Contains(ServiceType.SMTP)) { DaneAnalysis.QueriedServiceTypes.Add(ServiceType.SMTP); }
+                        allDaneRecords.AddRange(await QueryDaneServiceAsync(host, 25, secureAliases, cancellationToken).ConfigureAwait(false));
+                    }
+                }
+                if (allDaneRecords.Count == 0 && !DaneAnalysis.DnsQueryFailed) {
+                    _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
+                }
             }
 
             if (allDaneRecords.Count > 0) {
@@ -78,8 +102,6 @@ namespace DomainDetective {
                 _logger.WriteVerbose("TLSA queries: {0}; records found: {1}", DaneAnalysis.QueriedNames.Count, allDaneRecords.Count);
                 await DaneAnalysis.AnalyzeDANERecords(allDaneRecords, _logger, cancellationToken);
                 await ValidateDaneCertificateAssociationsAsync(cancellationToken);
-            } else {
-                _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
             }
         }
 
@@ -89,7 +111,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="services">Services to query.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyDANE(ServiceDefinition[] services, CancellationToken cancellationToken = default) {
+        public Task VerifyDANE(ServiceDefinition[] services, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DANE, () => VerifyDANEDirectCore(services, cancellationToken), cancellationToken, ownerDomains: services?.Select(service => service.Host));
+
+        private async Task VerifyDANEDirectCore(ServiceDefinition[] services, CancellationToken cancellationToken = default) {
             if (services == null || services.Length == 0) {
                 throw new ArgumentException("No services provided.", nameof(services));
             }
@@ -100,29 +125,32 @@ namespace DomainDetective {
             string? target = null;
             try { target = services.Length == 1 ? NormalizeDomain(services[0].Host) : null; } catch { target = services[0].Host; }
             if (!string.IsNullOrWhiteSpace(target)) { DaneAnalysis.Subject = target; }
-            using var _collector = AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: target);
             var allDaneRecords = new List<DnsAnswer>();
-            _logger.WriteVerbose("Probing TLSA for explicit services on {0} (count: {1})", string.Join(", ", services.Select(s => s.Host).Distinct()), services.Length);
+            var secureAliases = new Dictionary<string, (string? Target, bool Failed)>(StringComparer.OrdinalIgnoreCase);
+            using (AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: target)) {
+                _logger.WriteVerbose("Probing TLSA for explicit services on {0} (count: {1})", string.Join(", ", services.Select(s => s.Host).Distinct()), services.Length);
 
-            foreach (var service in services.Distinct()) {
-                cancellationToken.ThrowIfCancellationRequested();
-                var host = NormalizeDomain(service.Host).TrimEnd('.');
-                var daneName = CreateServiceQuery(service.Port, host);
-                ValidateServiceQueryProtocol(daneName);
-                if (!DaneAnalysis.QueriedNames.Contains(daneName, StringComparer.OrdinalIgnoreCase))
-                    DaneAnalysis.QueriedNames.Add(daneName);
-                if (!DaneAnalysis.QueriedPorts.Contains(service.Port))
-                    DaneAnalysis.QueriedPorts.Add(service.Port);
-                if (service.Port == (int)ServiceType.SMTP) {
-                    if (!DaneAnalysis.QueriedServiceTypes.Contains(ServiceType.SMTP))
-                        DaneAnalysis.QueriedServiceTypes.Add(ServiceType.SMTP);
-                } else if (service.Port == (int)ServiceType.HTTPS) {
-                    if (!DaneAnalysis.QueriedServiceTypes.Contains(ServiceType.HTTPS))
-                        DaneAnalysis.QueriedServiceTypes.Add(ServiceType.HTTPS);
+                foreach (var service in services.Distinct()) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var host = NormalizeDomain(service.Host).TrimEnd('.');
+                    var daneName = CreateServiceQuery(service.Port, host);
+                    ValidateServiceQueryProtocol(daneName);
+                    if (!DaneAnalysis.QueriedPorts.Contains(service.Port))
+                        DaneAnalysis.QueriedPorts.Add(service.Port);
+                    if (service.Port == (int)ServiceType.SMTP) {
+                        if (!DaneAnalysis.QueriedServiceTypes.Contains(ServiceType.SMTP))
+                            DaneAnalysis.QueriedServiceTypes.Add(ServiceType.SMTP);
+                    } else if (service.Port == (int)ServiceType.HTTPS) {
+                        if (!DaneAnalysis.QueriedServiceTypes.Contains(ServiceType.HTTPS))
+                            DaneAnalysis.QueriedServiceTypes.Add(ServiceType.HTTPS);
+                    }
+                    var dane = await QueryDaneServiceAsync(host, service.Port, secureAliases, cancellationToken);
+                    if (dane.Any()) {
+                        allDaneRecords.AddRange(dane);
+                    }
                 }
-                var dane = await QueryDaneDns(daneName, cancellationToken);
-                if (dane.Any()) {
-                    allDaneRecords.AddRange(dane);
+                if (allDaneRecords.Count == 0 && !DaneAnalysis.DnsQueryFailed) {
+                    _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
                 }
             }
 
@@ -131,8 +159,6 @@ namespace DomainDetective {
                 _logger.WriteVerbose("TLSA queries: {0}; records found: {1}", DaneAnalysis.QueriedNames.Count, allDaneRecords.Count);
                 await DaneAnalysis.AnalyzeDANERecords(allDaneRecords, _logger, cancellationToken);
                 await ValidateDaneCertificateAssociationsAsync(cancellationToken);
-            } else {
-                _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
             }
         }
 
@@ -143,7 +169,10 @@ namespace DomainDetective {
         /// <param name="domainName">Domain to query.</param>
         /// <param name="serviceTypes">Services to investigate.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyDANE(string domainName, ServiceType[] serviceTypes, CancellationToken cancellationToken = default) {
+        public Task VerifyDANE(string domainName, ServiceType[] serviceTypes, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DANE, () => VerifyDANEDirectCore(domainName, serviceTypes, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyDANEDirectCore(string domainName, ServiceType[] serviceTypes, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -152,7 +181,6 @@ namespace DomainDetective {
             DaneAnalysis = new DANEAnalysis();
             DaneAnalysis.Subject = domainName;
             DaneAnalysis.QueryDnsOverride = DaneDnsOverride;
-            using var _collector = AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: domainName);
             if (serviceTypes == null || serviceTypes.Length == 0) {
                 serviceTypes = new[] { ServiceType.SMTP, ServiceType.HTTPS };
             }
@@ -163,62 +191,68 @@ namespace DomainDetective {
             }
 
             var allDaneRecords = new List<DnsAnswer>();
-            _logger.WriteVerbose("Probing TLSA for {0} using services: {1}", domainName, string.Join(", ", serviceTypes));
-            foreach (var serviceType in serviceTypes) {
-                cancellationToken.ThrowIfCancellationRequested();
-                int port;
-                IEnumerable<DnsAnswer> records;
-                bool fromMx;
-                switch (serviceType) {
-                    case ServiceType.SMTP:
-                        port = (int)ServiceType.SMTP;
-                        fromMx = true;
-                        records = await GetMxRecordsAsync(domainName, cancellationToken);
-                        break;
-                    case ServiceType.HTTPS:
-                        port = (int)ServiceType.HTTPS;
-                        fromMx = false;
-                        records = new[] { new DnsAnswer { DataRaw = domainName } };
-                        break;
-                    default:
-                        throw new NotSupportedException("Service type not implemented.");
-                }
-
-                var recordData = records.Select(x => x.Data ?? x.DataRaw).Distinct();
-                foreach (var record in recordData) {
+            var secureAliases = new Dictionary<string, (string? Target, bool Failed)>(StringComparer.OrdinalIgnoreCase);
+            using (AssessmentCollector.ForAnalysis(_logger, DaneAnalysis, category: "DANE", target: domainName)) {
+                _logger.WriteVerbose("Probing TLSA for {0} using services: {1}", domainName, string.Join(", ", serviceTypes));
+                foreach (var serviceType in serviceTypes) {
                     cancellationToken.ThrowIfCancellationRequested();
-                    string domain;
-                    if (fromMx) {
-                        string[] parts = record.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1])) {
-                            continue;
-                        }
-                        domain = parts[1].Trim('.');
-                    } else {
-                        domain = record;
+                    int port;
+                    IEnumerable<DnsAnswer> records;
+                    bool fromMx;
+                    switch (serviceType) {
+                        case ServiceType.SMTP:
+                            port = (int)ServiceType.SMTP;
+                            fromMx = true;
+                            records = await QueryDaneMxDns(domainName, cancellationToken);
+                            break;
+                        case ServiceType.HTTPS:
+                            port = (int)ServiceType.HTTPS;
+                            fromMx = false;
+                            records = new[] { new DnsAnswer { DataRaw = domainName } };
+                            break;
+                        default:
+                            throw new NotSupportedException("Service type not implemented.");
                     }
-                    var daneRecord = CreateServiceQuery(port, domain);
-                    ValidateServiceQueryProtocol(daneRecord);
-                    if (!DaneAnalysis.QueriedNames.Contains(daneRecord, StringComparer.OrdinalIgnoreCase))
-                        DaneAnalysis.QueriedNames.Add(daneRecord);
-                    if (!DaneAnalysis.QueriedPorts.Contains(port))
-                        DaneAnalysis.QueriedPorts.Add(port);
-                    if (!DaneAnalysis.QueriedServiceTypes.Contains(serviceType))
-                        DaneAnalysis.QueriedServiceTypes.Add(serviceType);
-                    var dane = await QueryDaneDns(daneRecord, cancellationToken);
-                    if (dane.Any()) {
-                        allDaneRecords.AddRange(dane);
-                    }
-                }
 
+                    var recordData = records.Select(x => x.Data ?? x.DataRaw).Distinct();
+                    foreach (var record in recordData) {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string domain;
+                        if (fromMx) {
+                            string[] parts = record.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                            if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1])) {
+                                continue;
+                            }
+                            domain = parts[1].Trim('.');
+                            // A Null MX ("0 .") explicitly names no mail server.
+                            if (domain.Length == 0) {
+                                continue;
+                            }
+                        } else {
+                            domain = record;
+                        }
+                        var daneRecord = CreateServiceQuery(port, domain);
+                        ValidateServiceQueryProtocol(daneRecord);
+                        if (!DaneAnalysis.QueriedPorts.Contains(port))
+                            DaneAnalysis.QueriedPorts.Add(port);
+                        if (!DaneAnalysis.QueriedServiceTypes.Contains(serviceType))
+                            DaneAnalysis.QueriedServiceTypes.Add(serviceType);
+                        var dane = await QueryDaneServiceAsync(domain, port, secureAliases, cancellationToken);
+                        if (dane.Any()) {
+                            allDaneRecords.AddRange(dane);
+                        }
+                    }
+
+                }
+                if (allDaneRecords.Count == 0 && !DaneAnalysis.DnsQueryFailed) {
+                    _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
+                }
             }
             if (allDaneRecords.Count > 0) {
                 cancellationToken.ThrowIfCancellationRequested();
                 _logger.WriteVerbose("TLSA queries: {0}; records found: {1}", DaneAnalysis.QueriedNames.Count, allDaneRecords.Count);
                 await DaneAnalysis.AnalyzeDANERecords(allDaneRecords, _logger, cancellationToken);
                 await ValidateDaneCertificateAssociationsAsync(cancellationToken);
-            } else {
-                _logger.WriteWarningCode(DaneCodes.NoRecords, "No DANE records found.");
             }
         }
     }

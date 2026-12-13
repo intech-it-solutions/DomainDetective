@@ -12,11 +12,12 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.11" />
+        <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\DomainDetective\DomainDetective.csproj" />
+        <ProjectReference Include="..\DomainDetective.Reports\DomainDetective.Reports.csproj" />
     </ItemGroup>
 
 </Project>

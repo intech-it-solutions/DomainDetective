@@ -70,7 +70,7 @@ Describe 'Report ordering and composition (Pester)' {
                 $textNodes = $n.SelectNodes('.//w:t', $ns)
                 $text = ''
                 foreach ($t in $textNodes) {
-                    $text += $t.InnerText
+                    $text += ($t.InnerText -replace [char]0x200B, '')
                 }
                 $list.Add([pscustomobject]@{ Style = $style; Text = $text })
             }
@@ -85,17 +85,23 @@ Describe 'Report ordering and composition (Pester)' {
         Remove-Item -Path Function:global:Get-WordHeadings -ErrorAction SilentlyContinue
     }
 
-    It 'respects domain and section order in Word composition' {
+    It 'respects input domain order in Word assessment' {
         $reportPath = Join-Path $TestDrive 'ordering-word.docx'
-        $items = @()
-        $items += New-TestViews -Domain 'b.example'
-        $items += New-TestViews -Domain 'a.example'
+        $items = @(
+            New-TestViews -Domain 'b.example'
+            New-TestViews -Domain 'a.example'
+        )
 
-        $items | Export-DDSecurityReport -ExportFormat Word -ExportPath $reportPath -DomainOrder Input -SectionOrderMode Custom -SectionOrder DMARC,SPF -OpenReport:$false | Out-Null
+        $items | Export-DDSecurityReport -ExportFormat Word -ExportPath $reportPath -DomainOrder Input -OpenReport:$false | Out-Null
 
         Test-Path -Path $reportPath | Should -BeTrue
 
         $headings = Get-WordHeadings -Path $reportPath
+        foreach ($heading in $headings) {
+            if ($heading.Style -eq 'Heading1') {
+                $heading.Text = ($heading.Text -split '\s+', 2)[0]
+            }
+        }
         $domainHeadings = $headings | Where-Object { $_.Style -eq 'Heading1' -and $_.Text -in @('b.example', 'a.example') } | ForEach-Object { $_.Text }
         $domainHeadings | Should -Be @('b.example', 'a.example')
 
@@ -114,46 +120,6 @@ Describe 'Report ordering and composition (Pester)' {
         $indexB | Should -BeGreaterThan -1
         $indexA | Should -BeGreaterThan $indexB
 
-        $sectionsB = @()
-        for ($i = $indexB + 1; $i -lt $indexA; $i++) {
-            if ($headings[$i].Style -eq 'Heading2') {
-                $sectionsB += $headings[$i].Text
-            }
-        }
-        $sectionsB | Should -Be @('DMARC', 'SPF')
-
-        $xmlText = Get-WordXml -Path $reportPath
-        ([regex]::Matches($xmlText, 'b.example').Count) | Should -BeGreaterThan 1
-    }
-
-    It 'respects domain and section order in HTML composition' {
-        $reportPath = Join-Path $TestDrive 'ordering-html.html'
-        $items = @()
-        $items += New-TestViews -Domain 'b.example'
-        $items += New-TestViews -Domain 'a.example'
-
-        $items | Export-DDSecurityReport -ExportFormat Html -ExportPath $reportPath -DomainOrder Input -SectionOrderMode Custom -SectionOrder DMARC,SPF -OpenReport:$false | Out-Null
-
-        Test-Path -Path $reportPath | Should -BeTrue
-
-        $html = Get-Content -Path $reportPath -Raw -Encoding UTF8
-        # In HTML output, '&' is encoded as '&amp;'
-        $idxDomainB = $html.IndexOf('Mail &amp; DNS - b.example')
-        $idxDomainA = $html.IndexOf('Mail &amp; DNS - a.example')
-        $idxDomainB | Should -BeGreaterThan -1
-        $idxDomainA | Should -BeGreaterThan -1
-        $idxDomainB | Should -BeLessThan $idxDomainA
-
-        $idxDmarcB = $html.IndexOf('DMARC (Domain-based Message Authentication', $idxDomainB)
-        $idxSpfB = $html.IndexOf('SPF (Sender Policy Framework', $idxDomainB)
-        $idxDmarcB | Should -BeGreaterThan $idxDomainB
-        $idxSpfB | Should -BeGreaterThan $idxDomainB
-        $idxDmarcB | Should -BeLessThan $idxSpfB
-        $idxDmarcB | Should -BeLessThan $idxDomainA
-
-        $idxSummary = $html.IndexOf('Overall Grade')
-        $idxSummary | Should -BeGreaterThan -1
-        $idxSummary | Should -BeLessThan $idxDomainB
     }
 
     It 'flattens piped arrays for HTML composition' {
@@ -181,9 +147,26 @@ Describe 'Report ordering and composition (Pester)' {
 
         Test-Path -Path $reportPath | Should -BeTrue
         $html = Get-Content -Path $reportPath -Raw -Encoding UTF8
-        # In HTML output, '&' is encoded as '&amp;'
-        $html | Should -Match 'Mail &amp; DNS - example.com'
-        $html | Should -Match 'MX \(Mail Exchanger\)'
-        $html | Should -Match 'SPF \(Sender Policy Framework\)'
+        # The default assessment layout gives every check of every domain a stable id.
+        $html | Should -Match 'data-dd-domain="example.com"'
+        $html | Should -Match 'id="domain-example-com-mx"'
+        $html | Should -Match 'id="domain-example-com-spf"'
+        $html | Should -Match 'id="domain-example-com-dmarc"'
+    }
+
+    It 'keeps input domain order in the assessment layout' {
+        $reportPath = Join-Path $TestDrive 'ordering-assessment.html'
+        $items = @(
+            New-TestViews -Domain 'b.example'
+            New-TestViews -Domain 'a.example'
+        )
+
+        $items | Export-DDSecurityReport -ExportFormat Html -ExportPath $reportPath -DomainOrder Input -OpenReport:$false | Out-Null
+
+        $html = Get-Content -Path $reportPath -Raw -Encoding UTF8
+        # DomainDetective owns these markers; HtmlForgeX owns its panel ids.
+        $domainsInReport = @([regex]::Matches($html, 'data-dd-domain="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        $domainsInReport | Should -Be @('b.example', 'a.example')
+        $html | Should -Match 'Do these first'
     }
 }

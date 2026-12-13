@@ -10,16 +10,20 @@ namespace DomainDetective {
         /// <summary>
         /// Checks all MX hosts for STARTTLS support.
         /// </summary>
-        public async Task VerifySTARTTLS(string domainName, int port = 25, CancellationToken cancellationToken = default) {
+        public Task VerifySTARTTLS(string domainName, int port = 25, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.STARTTLS, () => VerifySTARTTLSDirectCore(domainName, port, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifySTARTTLSDirectCore(string domainName, int port = 25, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
             domainName = NormalizeDomain(domainName);
             UpdateIsPublicSuffix(domainName);
             ValidatePort(port);
+            StartTlsAnalysis.ResetEvidence();
+            StartTlsAnalysis.Subject = domainName;
             var tlsHosts = await GetMxHostsAsync(domainName, cancellationToken);
             _logger.WriteVerbose("MX targets for {0} on port {1}: {2}", domainName, port, string.Join(", ", tlsHosts));
-            StartTlsAnalysis.Subject = domainName;
             ApplyOutboundAddressResolver(StartTlsAnalysis);
             await StartTlsAnalysis.AnalyzeServers(tlsHosts, new[] { port }, _logger, cancellationToken);
             if (StartTlsAnalysis.ServerResults.Count > 0 && StartTlsAnalysis.ServerResults.Values.All(v => v)) {
@@ -30,7 +34,10 @@ namespace DomainDetective {
         /// <summary>
         /// Checks all MX hosts for SMTP TLS configuration.
         /// </summary>
-        public Task VerifySMTPTLS(string domainName, int port, CancellationToken cancellationToken = default)
+        public Task VerifySMTPTLS(string domainName, int port, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.SMTPTLS, () => VerifySMTPTLSDirectCore(domainName, port, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private Task VerifySMTPTLSDirectCore(string domainName, int port, CancellationToken cancellationToken = default)
             => EnsureSmtpTlsAsync(domainName, port, cancellationToken);
 
         private async Task VerifySmtpTlsInternal(string domainName, int port, CancellationToken cancellationToken) {
@@ -40,9 +47,10 @@ namespace DomainDetective {
             domainName = NormalizeDomain(domainName);
             UpdateIsPublicSuffix(domainName);
             ValidatePort(port);
+            SmtpTlsAnalysis.ResetEvidence();
+            SmtpTlsAnalysis.Subject = domainName;
             var tlsHosts = await GetMxHostsAsync(domainName, cancellationToken);
             _logger.WriteVerbose("MX targets for {0} on port {1}: {2}", domainName, port, string.Join(", ", tlsHosts));
-            SmtpTlsAnalysis.Subject = domainName;
             ApplyOutboundAddressResolver(SmtpTlsAnalysis);
             await SmtpTlsAnalysis.AnalyzeServers(tlsHosts, port, _logger, cancellationToken);
 
@@ -64,7 +72,10 @@ namespace DomainDetective {
         /// <summary>
         /// Checks all MX hosts for SMTP TLS configuration using the default port.
         /// </summary>
-        public Task VerifySMTPTLS(string domainName, CancellationToken cancellationToken = default)
+        public Task VerifySMTPTLS(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.SMTPTLS, () => VerifySMTPTLSDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private Task VerifySMTPTLSDirectCore(string domainName, CancellationToken cancellationToken = default)
             => VerifySMTPTLS(domainName, 25, cancellationToken);
 
         private void EvaluateDaneAlignment(string domainName, IEnumerable<string> mxHosts) {
@@ -88,15 +99,19 @@ namespace DomainDetective {
         /// <summary>
         /// Checks all MX hosts for IMAP TLS configuration.
         /// </summary>
-        public async Task VerifyIMAPTLS(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyIMAPTLS(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.IMAPTLS, () => VerifyIMAPTLSDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyIMAPTLSDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
             domainName = NormalizeDomain(domainName);
             UpdateIsPublicSuffix(domainName);
+            ImapTlsAnalysis.ResetEvidence();
+            ImapTlsAnalysis.Subject = domainName;
             var tlsHosts = await GetMxHostsAsync(domainName, cancellationToken);
             _logger.WriteVerbose("MX targets for {0} on port {1}: {2}", domainName, 143, string.Join(", ", tlsHosts));
-            ImapTlsAnalysis.Subject = domainName;
             ApplyOutboundAddressResolver(ImapTlsAnalysis);
             await ImapTlsAnalysis.AnalyzeServers(tlsHosts, 143, _logger, cancellationToken);
         }
@@ -104,15 +119,19 @@ namespace DomainDetective {
         /// <summary>
         /// Checks all MX hosts for POP3 TLS configuration.
         /// </summary>
-        public async Task VerifyPOP3TLS(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyPOP3TLS(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.POP3TLS, () => VerifyPOP3TLSDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyPOP3TLSDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
             domainName = NormalizeDomain(domainName);
             UpdateIsPublicSuffix(domainName);
+            Pop3TlsAnalysis.ResetEvidence();
+            Pop3TlsAnalysis.Subject = domainName;
             var tlsHosts = await GetMxHostsAsync(domainName, cancellationToken);
             _logger.WriteVerbose("MX targets for {0} on port {1}: {2}", domainName, 110, string.Join(", ", tlsHosts));
-            Pop3TlsAnalysis.Subject = domainName;
             ApplyOutboundAddressResolver(Pop3TlsAnalysis);
             await Pop3TlsAnalysis.AnalyzeServers(tlsHosts, 110, _logger, cancellationToken);
         }
@@ -120,7 +139,10 @@ namespace DomainDetective {
         /// <summary>
         /// Collects SMTP banners from all MX hosts.
         /// </summary>
-        public async Task VerifySMTPBanner(string domainName, int port = 25, CancellationToken cancellationToken = default) {
+        public Task VerifySMTPBanner(string domainName, int port = 25, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.SMTPBANNER, () => VerifySMTPBannerDirectCore(domainName, port, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifySMTPBannerDirectCore(string domainName, int port = 25, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -136,7 +158,10 @@ namespace DomainDetective {
         /// <summary>
         /// Retrieves SMTP AUTH capabilities from all MX hosts.
         /// </summary>
-        public async Task VerifySmtpAuth(string domainName, int port = 25, CancellationToken cancellationToken = default) {
+        public Task VerifySmtpAuth(string domainName, int port = 25, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.SMTPAUTH, () => VerifySmtpAuthDirectCore(domainName, port, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifySmtpAuthDirectCore(string domainName, int port = 25, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -153,7 +178,10 @@ namespace DomainDetective {
         /// <summary>
         /// Measures mail server connection and banner latency across all MX hosts.
         /// </summary>
-        public async Task VerifyMailLatency(string domainName, int port = 25, CancellationToken cancellationToken = default) {
+        public Task VerifyMailLatency(string domainName, int port = 25, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.MAILLATENCY, () => VerifyMailLatencyDirectCore(domainName, port, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyMailLatencyDirectCore(string domainName, int port = 25, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }

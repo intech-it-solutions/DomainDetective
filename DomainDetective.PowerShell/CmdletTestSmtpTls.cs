@@ -11,6 +11,10 @@ namespace DomainDetective.PowerShell {
     ///   <code>Test-DDEmailSmtpTls -HostName mail.example.com -Port 587</code>
     /// </example>
     /// <example>
+    ///   <summary>Show whether each mail server negotiates post-quantum key exchange after STARTTLS.</summary>
+    ///   <code>(Test-DDEmailSmtpTls -HostName mail.example.com -Port 25).Servers | Select-Object HostName, Protocol, PostQuantumKeyExchange</code>
+    /// </example>
+    /// <example>
     ///   <summary>Test a specific backend while preserving the public SMTP hostname for TLS validation.</summary>
     ///   <code>Test-DDEmailSmtpTls -HostName mail.example.com -Port 587 -ConnectAddress 192.0.2.10 -AddressFamily IPv4</code>
     /// </example>
@@ -53,8 +57,7 @@ namespace DomainDetective.PowerShell {
             _logger = new InternalLogger(false);
             var internalLoggerPowerShell = new InternalLoggerPowerShell(_logger, this.WriteVerbose, this.WriteWarning, this.WriteDebug, this.WriteError, this.WriteProgress, this.WriteInformation);
             internalLoggerPowerShell.ResetActivityIdCounter();
-            _healthCheck = new DomainHealthCheck(DnsEndpoint, _logger);
-            ApplyExecutionOptions(_healthCheck);
+            _healthCheck = new DomainHealthCheck(DnsEndpoint, _logger);            ApplyExecutionOptions(_healthCheck);
             return Task.CompletedTask;
         }
 
@@ -89,11 +92,14 @@ namespace DomainDetective.PowerShell {
                         $"SMTP TLS — {HostName}:{Port}",
                         OpenInBrowser.IsPresent || ExportDefaults.OpenInBrowser,
                         TryOpenReport,
-                        out hadUnsupportedFormats);
+                        out hadUnsupportedFormats,
+                        CancelToken);
 
                     if (hadUnsupportedFormats) {
                         await ExportNotImplementedAsync("Test-DDEmailSmtpTls");
                     }
+                } catch (System.OperationCanceledException) {
+                    throw;
                 } catch (System.Exception ex) {
                     WriteWarning($"SMTP TLS export failed: {ex.Message}");
                 }
@@ -102,5 +108,3 @@ namespace DomainDetective.PowerShell {
         }
     }
 }
-
-

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using DomainDetective.Helpers;
+using X509Name = Org.BouncyCastle.Asn1.X509.X509Name;
 
 namespace DomainDetective;
 
@@ -39,13 +40,28 @@ public sealed class CtCertificateRecord
     /// <summary>CT entry timestamp, when supplied by the provider.</summary>
     public DateTimeOffset? EntryTimestampUtc { get; init; }
 
+    /// <summary>
+    /// Earliest CT entry seen for this certificate, when the provider tracks more than one observation. Issuance-based
+    /// views (first seen, recent issuance) use it; <see cref="EntryTimestampUtc"/> may be a later re-observation.
+    /// </summary>
+    public DateTimeOffset? FirstEntryTimestampUtc { get; internal set; }
+
+    /// <summary>
+    /// True when the provider tracks first and latest observations separately. <see cref="EntryTimestampUtc"/> is then
+    /// the latest observation and never stands in for a missing <see cref="FirstEntryTimestampUtc"/>.
+    /// </summary>
+    public bool TracksFirstObservation { get; internal set; }
+
     /// <summary>SHA-256 fingerprint of the DER certificate or precertificate.</summary>
     public string? Sha256Fingerprint { get; init; }
 
     /// <summary>SHA-1 fingerprint of the DER certificate or precertificate.</summary>
     public string? Sha1Fingerprint { get; init; }
 
-    /// <summary>TBS certificate SHA-256 value when supplied by the provider.</summary>
+    /// <summary>
+    /// Uppercase hex SHA-256 of the TBSCertificate without the CT poison and SCT list extensions. A precertificate
+    /// and its final certificate share this value; see <see cref="ComputeTbsSha256(byte[])"/>.
+    /// </summary>
     public string? TbsSha256 { get; init; }
 
     /// <summary>Subject distinguished name.</summary>
@@ -96,6 +112,12 @@ public sealed class CtCertificateRecord
     /// <summary>True when the record is known to represent a precertificate.</summary>
     public bool? IsPrecertificate { get; init; }
 
+    /// <summary>
+    /// True when the logged bytes were rejected by the strict DER parser or the platform certificate loader, so only
+    /// names, the SHA-256 fingerprint and <see cref="TbsSha256"/> were read through a tolerant parse.
+    /// </summary>
+    public bool IsLenientlyParsed { get; init; }
+
     /// <summary>Non-fatal provider diagnostics captured while normalizing the CT certificate record.</summary>
     public IReadOnlyList<string> Diagnostics { get; init; } = Array.Empty<string>();
 
@@ -107,15 +129,32 @@ public sealed class CtCertificateRecord
     /// Creates a CT certificate record from DER-encoded certificate bytes.
     /// </summary>
     /// <param name="providerId">Provider that supplied the certificate.</param>
-    /// <param name="certificateDer">DER-encoded certificate bytes.</param>
+    /// <param name="certificateDer">One complete DER-encoded X.509 certificate, without containers or trailing data.</param>
     /// <param name="providerCertificateId">Optional provider-specific certificate identifier.</param>
     /// <param name="entryTimestampUtc">Optional CT entry timestamp.</param>
-    /// <param name="tbsSha256">Optional provider-supplied TBS certificate SHA-256 value.</param>
+    /// <param name="tbsSha256">Optional provider-supplied <see cref="TbsSha256"/>; computed from the certificate when omitted.</param>
     /// <param name="isPrecertificate">True when the provider reports a precertificate.</param>
     /// <param name="detailLevel">How much certificate metadata to decode.</param>
+    /// <exception cref="CryptographicException">The bytes are not one DER certificate or do not match the loaded certificate.</exception>
     public static CtCertificateRecord FromDer(
         string providerId,
         byte[] certificateDer,
+        string? providerCertificateId = null,
+        DateTimeOffset? entryTimestampUtc = null,
+        string? tbsSha256 = null,
+        bool? isPrecertificate = null,
+        CtCertificateRecordDetailLevel detailLevel = CtCertificateRecordDetailLevel.Full)
+        => FromVerifiedDer(providerId, certificateDer, null, providerCertificateId, entryTimestampUtc,
+            tbsSha256, isPrecertificate, detailLevel);
+
+    /// <summary>
+    /// Reuses the strict DER parse produced by precertificate binding, while checking its byte identity
+    /// against the record's owned copy. X509 and unverified entries retain the normal parsing path.
+    /// </summary>
+    internal static CtCertificateRecord FromVerifiedDer(
+        string providerId,
+        byte[] certificateDer,
+        Org.BouncyCastle.X509.X509Certificate? verifiedCertificate,
         string? providerCertificateId = null,
         DateTimeOffset? entryTimestampUtc = null,
         string? tbsSha256 = null,
@@ -134,7 +173,17 @@ public sealed class CtCertificateRecord
 
         // Keep the normalized record immutable even if the caller later mutates their input buffer.
         byte[] rawData = certificateDer.ToArray();
+        var parsedCertificate = verifiedCertificate ?? CtCertificateDer.Parse(rawData);
+        if (verifiedCertificate != null)
+        {
+            CtCertificateDer.ValidateEncoding(rawData, verifiedCertificate);
+        }
         using X509Certificate2 certificate = CertificateLoaderCompat.LoadCertificate(rawData);
+        if (!CtMerkleTree.Equal(rawData, certificate.RawData))
+        {
+            throw new CryptographicException("The loaded CT certificate does not match the supplied DER bytes.");
+        }
+        string logicalTbsSha256 = NormalizeHex(tbsSha256) ?? HashTbs(CtCertificateDer.NormalizePrecertificateTbs(parsedCertificate, null));
         if (detailLevel == CtCertificateRecordDetailLevel.NamesOnly)
         {
             byte[] namesOnlySha256Bytes;
@@ -150,8 +199,8 @@ public sealed class CtCertificateRecord
                 DetailLevel = CtCertificateRecordDetailLevel.NamesOnly,
                 EntryTimestampUtc = entryTimestampUtc,
                 Sha256Fingerprint = ToHex(namesOnlySha256Bytes),
-                TbsSha256 = NormalizeHex(tbsSha256),
-                DnsNames = ExtractDnsNames(certificate),
+                TbsSha256 = logicalTbsSha256,
+                DnsNames = ExtractDnsNames(certificate, parsedCertificate.SubjectDN),
                 CertificateDer = rawData,
                 IsPrecertificate = isPrecertificate
             };
@@ -173,13 +222,13 @@ public sealed class CtCertificateRecord
             EntryTimestampUtc = entryTimestampUtc,
             Sha256Fingerprint = ToHex(sha256Bytes),
             Sha1Fingerprint = NormalizeHex(certificate.Thumbprint),
-            TbsSha256 = NormalizeHex(tbsSha256),
+            TbsSha256 = logicalTbsSha256,
             Subject = certificate.Subject,
             Issuer = certificate.Issuer,
             SerialNumber = certificate.SerialNumber,
             NotBeforeUtc = new DateTimeOffset(certificate.NotBefore.ToUniversalTime()),
             NotAfterUtc = new DateTimeOffset(certificate.NotAfter.ToUniversalTime()),
-            DnsNames = ExtractDnsNames(certificate),
+            DnsNames = ExtractDnsNames(certificate, parsedCertificate.SubjectDN),
             IsSelfSigned = IsSelfSignedCertificate(certificate),
             WeakKey = IsWeakPublicKey(certificate),
             Sha1Signature = IsSha1Signature(signatureOid),
@@ -195,11 +244,99 @@ public sealed class CtCertificateRecord
     }
 
     /// <summary>
-    /// Hydrates a names-only record into a full certificate record.
+    /// Computes <see cref="TbsSha256"/> for one DER certificate, for example a certificate served by a TLS endpoint,
+    /// so it can be matched with the CT entries of the same issuance.
+    /// </summary>
+    /// <remarks>
+    /// For a final certificate, or a precertificate signed by the issuing CA, the value equals the hash of the
+    /// TBSCertificate logged in the precertificate entry. A precertificate signed by a dedicated precertificate
+    /// signing certificate names that signer as its issuer; only the log rewrites the issuer, so such a
+    /// precertificate passed here yields a different value than its CT entry and its final certificate.
+    /// </remarks>
+    /// <exception cref="CryptographicException">The bytes are not one DER-encoded X.509 certificate.</exception>
+    public static string ComputeTbsSha256(byte[] certificateDer)
+    {
+        if (certificateDer == null)
+        {
+            throw new ArgumentNullException(nameof(certificateDer));
+        }
+
+        return HashTbs(CtCertificateDer.NormalizePrecertificateTbs(CtCertificateDer.Parse(certificateDer), null));
+    }
+
+    internal static string HashTbs(byte[] tbsCertificate) => ToHex(CtMerkleTree.Hash(tbsCertificate));
+
+    /// <summary>
+    /// Creates a record from certificate bytes taken from a CT entry. Logs accept certificates that the strict parser
+    /// or the platform loader reject; those keep their names through a tolerant parse instead of stopping ingestion.
+    /// </summary>
+    internal static CtCertificateRecord FromLoggedDer(
+        string providerId,
+        byte[] certificateDer,
+        Org.BouncyCastle.X509.X509Certificate? verifiedCertificate,
+        string providerCertificateId,
+        DateTimeOffset? entryTimestampUtc,
+        string? tbsSha256,
+        bool? isPrecertificate,
+        CtCertificateRecordDetailLevel detailLevel)
+    {
+        try
+        {
+            return FromVerifiedDer(providerId, certificateDer, verifiedCertificate, providerCertificateId, entryTimestampUtc,
+                tbsSha256, isPrecertificate, detailLevel);
+        }
+        catch (Exception strictFailure) when (!ExceptionHelper.IsFatal(strictFailure))
+        {
+            byte[] rawData = certificateDer.ToArray();
+            Org.BouncyCastle.X509.X509Certificate lenient;
+            try
+            {
+                lenient = CtCertificateDer.ParseLenient(rawData);
+            }
+            catch (CryptographicException)
+            {
+                // No certificate structure at all: report the strict failure.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(strictFailure).Throw();
+                throw;
+            }
+
+            string? logicalTbsSha256 = NormalizeHex(tbsSha256);
+            if (logicalTbsSha256 == null)
+            {
+                try
+                {
+                    logicalTbsSha256 = HashTbs(CtCertificateDer.NormalizePrecertificateTbs(lenient, null));
+                }
+                catch (Exception tbsFailure) when (!ExceptionHelper.IsFatal(tbsFailure))
+                {
+                    // The names remain useful without a logical identity.
+                }
+            }
+
+            return new CtCertificateRecord
+            {
+                ProviderId = providerId ?? string.Empty,
+                ProviderCertificateId = providerCertificateId,
+                DetailLevel = CtCertificateRecordDetailLevel.NamesOnly,
+                EntryTimestampUtc = entryTimestampUtc,
+                Sha256Fingerprint = ToHex(CtMerkleTree.Hash(rawData)),
+                TbsSha256 = logicalTbsSha256,
+                DnsNames = ExtractLenientDnsNames(lenient),
+                CertificateDer = rawData,
+                IsPrecertificate = isPrecertificate,
+                IsLenientlyParsed = true,
+                Diagnostics = new[] { "Strict certificate parsing failed: " + strictFailure.Message }
+            };
+        }
+    }
+
+    /// <summary>
+    /// Hydrates a names-only record into a full certificate record. Leniently parsed records are returned unchanged
+    /// because their remaining metadata cannot be read.
     /// </summary>
     public CtCertificateRecord EnsureFullDetails()
     {
-        if (DetailLevel == CtCertificateRecordDetailLevel.Full)
+        if (DetailLevel == CtCertificateRecordDetailLevel.Full || IsLenientlyParsed)
         {
             return this;
         }
@@ -219,11 +356,19 @@ public sealed class CtCertificateRecord
             CtCertificateRecordDetailLevel.Full);
     }
 
-    private static IReadOnlyList<string> ExtractDnsNames(X509Certificate2 certificate)
+    internal static IReadOnlyList<string> ExtractDnsNames(X509Certificate2 certificate)
+    {
+        return ExtractDnsNames(certificate, CtCertificateDer.Parse(certificate.RawData).SubjectDN);
+    }
+
+    private static IReadOnlyList<string> ExtractDnsNames(X509Certificate2 certificate, X509Name subject)
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddDnsNameIfCandidate(names, SafeGetNameInfo(certificate, X509NameType.DnsName));
-        AddDnsNameIfCandidate(names, TryExtractCommonName(certificate.Subject));
+        // Read attribute identities from ASN.1; formatted DNs may contain quoted commas and "CN=" text.
+        foreach (string commonName in subject.GetValueList(X509Name.CN))
+        {
+            AddDnsNameIfCandidate(names, commonName);
+        }
 
         try
         {
@@ -265,130 +410,38 @@ public sealed class CtCertificateRecord
             .ToList();
     }
 
-    private static string? SafeGetNameInfo(X509Certificate2 certificate, X509NameType type)
+    private static IReadOnlyList<string> ExtractLenientDnsNames(Org.BouncyCastle.X509.X509Certificate certificate)
     {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string commonName in certificate.SubjectDN.GetValueList(X509Name.CN))
+        {
+            AddDnsNameIfCandidate(names, commonName);
+        }
+
         try
         {
-            return certificate.GetNameInfo(type, false);
+            Org.BouncyCastle.Asn1.X509.X509Extension? san = certificate.CertificateStructure.TbsCertificate.Extensions?
+                .GetExtension(Org.BouncyCastle.Asn1.X509.X509Extensions.SubjectAlternativeName);
+            if (san != null)
+            {
+                using var stream = new Org.BouncyCastle.Asn1.Asn1InputStream(san.Value.GetOctets());
+                foreach (var name in Org.BouncyCastle.Asn1.X509.GeneralNames.GetInstance(stream.ReadObject()).GetNames())
+                {
+                    if (name.TagNo == Org.BouncyCastle.Asn1.X509.GeneralName.DnsName)
+                    {
+                        AddDnsNameIfCandidate(names, Org.BouncyCastle.Asn1.DerIA5String.GetInstance(name.Name).GetString());
+                    }
+                }
+            }
         }
         catch (Exception ex) when (!ExceptionHelper.IsFatal(ex))
         {
-            return null;
-        }
-    }
-
-    private static string? TryExtractCommonName(string? subject)
-    {
-        if (string.IsNullOrWhiteSpace(subject))
-        {
-            return null;
+            // Subject names remain usable when the SAN extension itself is malformed.
         }
 
-        foreach (string trimmed in SplitDistinguishedNameParts(subject!)
-            .Select(part => part.Trim())
-            .Where(part => part.StartsWith("CN=", StringComparison.OrdinalIgnoreCase)))
-        {
-            string value = UnescapeDistinguishedNameValue(trimmed.Substring(3).Trim());
-            return value.Length == 0 ? null : value;
-        }
-
-        return null;
-    }
-
-    private static IEnumerable<string> SplitDistinguishedNameParts(string subject)
-    {
-        var builder = new StringBuilder();
-        bool escaped = false;
-        foreach (char character in subject)
-        {
-            if (escaped)
-            {
-                builder.Append('\\');
-                builder.Append(character);
-                escaped = false;
-                continue;
-            }
-
-            if (character == '\\')
-            {
-                escaped = true;
-                continue;
-            }
-
-            if (character == ',')
-            {
-                yield return builder.ToString();
-                builder.Clear();
-                continue;
-            }
-
-            builder.Append(character);
-        }
-
-        if (escaped)
-        {
-            builder.Append('\\');
-        }
-
-        yield return builder.ToString();
-    }
-
-    private static string UnescapeDistinguishedNameValue(string value)
-    {
-        var builder = new StringBuilder(value.Length);
-        for (int index = 0; index < value.Length; index++)
-        {
-            char character = value[index];
-            if (character != '\\')
-            {
-                builder.Append(character);
-                continue;
-            }
-
-            if (TryReadHexEscapedBytes(value, ref index, out string decodedValue))
-            {
-                builder.Append(decodedValue);
-                continue;
-            }
-
-            if (index + 1 < value.Length)
-            {
-                builder.Append(value[++index]);
-            }
-            else
-            {
-                builder.Append('\\');
-            }
-        }
-
-        return builder.ToString().Trim();
-    }
-
-    private static bool TryReadHexEscapedBytes(string value, ref int index, out string decodedValue)
-    {
-        decodedValue = string.Empty;
-        if (index + 2 >= value.Length ||
-            !Uri.IsHexDigit(value[index + 1]) ||
-            !Uri.IsHexDigit(value[index + 2]))
-        {
-            return false;
-        }
-
-        var bytes = new List<byte>();
-        int currentIndex = index;
-        while (currentIndex + 2 < value.Length &&
-               value[currentIndex] == '\\' &&
-               Uri.IsHexDigit(value[currentIndex + 1]) &&
-               Uri.IsHexDigit(value[currentIndex + 2]))
-        {
-            string hex = value.Substring(currentIndex + 1, 2);
-            bytes.Add(Convert.ToByte(hex, 16));
-            currentIndex += 3;
-        }
-
-        decodedValue = Encoding.UTF8.GetString(bytes.ToArray());
-        index = currentIndex - 1;
-        return true;
+        return names
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static void AddDnsNameIfCandidate(HashSet<string> names, string? name)
@@ -412,7 +465,7 @@ public sealed class CtCertificateRecord
         names.Add(value);
     }
 
-    private static string? NormalizeHex(string? value)
+    internal static string? NormalizeHex(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {

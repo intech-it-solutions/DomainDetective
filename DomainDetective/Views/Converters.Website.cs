@@ -35,6 +35,9 @@ public static partial class Converters
             Certificate = cert,
             Http = http,
             CertificateGrade = cert?.Grade ?? GradeLevel.Unknown,
+            ChromeP256Verdict = cert?.ChromeP256Verdict ?? ChromeP256Verdict.NotEvaluated,
+            ChromeP256Ca = cert?.ChromeP256Ca,
+            PostQuantumKeyExchange = cert?.PostQuantumKeyExchange ?? PostQuantumKeyExchange.NotEvaluated,
             HttpGrade = http?.Grade ?? GradeLevel.Unknown,
             HstsPresent = hsts,
             MixedContentDetected = mixed,
@@ -42,7 +45,7 @@ public static partial class Converters
             Status = status,
             WarningCount = warnCount,
             ErrorCount = errCount,
-            Summary = $"Cert {certGrade}; Http {httpGrade}; HSTS {(hsts ? "yes" : "no")}; Mixed {(mixed ? "yes" : "no")} ",
+            Summary = $"Cert {certGrade}; Http {httpGrade}; HSTS {(hsts ? "yes" : "no")}; HTTP-text hint {(mixed ? "yes" : "no")} ",
             Recommendations = recs,
             Positives = positives,
             References = references
@@ -65,11 +68,17 @@ public class WebsiteInfo
     public HttpInfo? Http { get; set; }
     /// <summary>Gets or sets the certificate grade value.</summary>
     public GradeLevel CertificateGrade { get; set; }
+    /// <summary>Whether Chrome's P-256 CA key distrust affects the certificate chain, from the observed chain only.</summary>
+    public ChromeP256Verdict ChromeP256Verdict { get; set; }
+    /// <summary>When affected: the P-256 CA certificate nearest the leaf, with its key, SHA-1 thumbprint and expiry.</summary>
+    public ChromeP256CaInfo? ChromeP256Ca { get; set; }
+    /// <summary>Post-quantum readiness of the HTTPS endpoint: whether it negotiates X25519MLKEM768 and which TLS versions it accepts. Information only.</summary>
+    public PostQuantumKeyExchange PostQuantumKeyExchange { get; set; } = PostQuantumKeyExchange.NotEvaluated;
     /// <summary>Gets or sets the http grade value.</summary>
     public GradeLevel HttpGrade { get; set; }
     /// <summary>Gets or sets the hsts present value.</summary>
     public bool HstsPresent { get; set; }
-    /// <summary>Gets or sets the mixed content detected value.</summary>
+    /// <summary>Gets or sets the coarse HTTP-text hint; it does not establish browser mixed content.</summary>
     public bool MixedContentDetected { get; set; }
     /// <summary>Gets or sets the assessments value.</summary>
     public IReadOnlyList<Assessment> Assessments { get; set; } = null!;

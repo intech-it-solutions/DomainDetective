@@ -23,7 +23,8 @@ public sealed class HealthCheckExecutionOptions {
     public int? MaxDomainParallelism { get; set; }
 
     /// <summary>
-    /// Optional override for DNS resolver concurrency hints.
+    /// Optional override for DNS resolver concurrency hints and the shared recursive-query admission cap across a batch.
+    /// The default scales with processor count up to 64 in-flight queries.
     /// </summary>
     public int? DnsParallelism { get; set; }
 
@@ -53,6 +54,15 @@ public sealed class HealthCheckExecutionOptions {
     /// </remarks>
     public bool SkipBimiIndicatorDownload { get; set; }
 
+    /// <summary>HTTPS port used by HTTP, CERT and WEBSITE in a combined verification run.</summary>
+    public int WebsitePort { get; set; } = 443;
+
+    /// <summary>Collects separate plain HTTP evidence alongside the selected checks without replacing HTTPS results.</summary>
+    public bool IncludePlainHttp { get; set; }
+
+    /// <summary>Checks takeover-prone CNAME targets as an owned phase of the combined verification run.</summary>
+    public bool IncludeTakeoverCname { get; set; }
+
     internal int GetEffectiveMaxParallelism() {
         if (MaxParallelism.HasValue && MaxParallelism.Value > 0) {
             return MaxParallelism.Value;
@@ -71,7 +81,7 @@ public sealed class HealthCheckExecutionOptions {
         if (DnsParallelism.HasValue && DnsParallelism.Value > 0) {
             return DnsParallelism.Value;
         }
-        return Clamp(Environment.ProcessorCount * 2, 4, 32);
+        return Clamp(Environment.ProcessorCount * 2, 4, 64);
     }
 
     private static int Clamp(int value, int min, int max) {

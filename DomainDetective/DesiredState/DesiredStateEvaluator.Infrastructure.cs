@@ -14,6 +14,15 @@ public static partial class DesiredStateEvaluator {
         var hasAny = analysis.HasAnyAddress;
         var addressCount = (analysis.ARecords?.Count ?? 0) + (analysis.AaaaRecords?.Count ?? 0);
 
+        if (!analysis.AddressLookupComplete) {
+            sink.Assessments.Add(new Assessment {
+                Severity = AssessmentSeverity.Warning, Category = "DesiredState", Target = domain,
+                Code = "DesiredState.ApexAddress.Incomplete",
+                Message = "Apex address discovery is incomplete; requirements involving unresolved address families could not be fully evaluated."
+            });
+            if (!hasAny) { return; }
+        }
+
         if (desired.DisallowAnyAddress == true && hasAny) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Error,
@@ -100,7 +109,7 @@ public static partial class DesiredStateEvaluator {
             });
         }
 
-        if (desired.MinDistinctSubnetCountV4.HasValue && analysis.DistinctSubnetCountV4 < desired.MinDistinctSubnetCountV4.Value) {
+        if (analysis.ALookupComplete && desired.MinDistinctSubnetCountV4.HasValue && analysis.DistinctSubnetCountV4 < desired.MinDistinctSubnetCountV4.Value) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Warning,
                 Category = "DesiredState",
@@ -110,7 +119,7 @@ public static partial class DesiredStateEvaluator {
             });
         }
 
-        if (desired.MinDistinctSubnetCountV6.HasValue && analysis.DistinctSubnetCountV6 < desired.MinDistinctSubnetCountV6.Value) {
+        if (analysis.AaaaLookupComplete && desired.MinDistinctSubnetCountV6.HasValue && analysis.DistinctSubnetCountV6 < desired.MinDistinctSubnetCountV6.Value) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Warning,
                 Category = "DesiredState",
@@ -226,6 +235,17 @@ public static partial class DesiredStateEvaluator {
             var key = kvp.Key;
             var info = kvp.Value;
 
+            if (!info.QuerySucceeded) {
+                sink.Assessments.Add(new Assessment {
+                    Severity = AssessmentSeverity.Error,
+                    Category = "DesiredState",
+                    Target = domain,
+                    Code = DesiredStateCodes.EdnsQueryFailed,
+                    Message = $"Desired EDNS state could not be verified for '{key}': {info.Error}"
+                });
+                continue;
+            }
+
             if (desired.RequireAllServersSupported == true && !info.Supported) {
                 sink.Assessments.Add(new Assessment {
                     Severity = AssessmentSeverity.Error,
@@ -287,10 +307,6 @@ public static partial class DesiredStateEvaluator {
             return;
         }
 
-        if (servers.Count == 0) {
-            return;
-        }
-
         var anySupported = servers.Values.Any(r => r != null && r.Supported);
         if (desired.RequireAnySupported == true && !anySupported) {
             sink.Assessments.Add(new Assessment {
@@ -298,7 +314,15 @@ public static partial class DesiredStateEvaluator {
                 Category = "DesiredState",
                 Target = domain,
                 Code = DesiredStateCodes.DnsOverTlsAnySupportedRequired,
-                Message = "Desired state requires at least one authoritative server to support DNS over TLS, but none were supported."
+                Message = "Desired state requires at least one authoritative server to support DNS over TLS, but support was not established."
+            });
+        }
+
+        if (desired.RequireAllSupported == true && !analysis.CoverageComplete) {
+            sink.Assessments.Add(new Assessment {
+                Severity = AssessmentSeverity.Error, Category = "DesiredState", Target = domain,
+                Code = DesiredStateCodes.DnsOverTlsAllSupportedRequired,
+                Message = "Desired state requires DNS over TLS on all authoritative endpoints, but complete discovery and probe evidence was not established."
             });
         }
 
@@ -313,12 +337,11 @@ public static partial class DesiredStateEvaluator {
                     Category = "DesiredState",
                     Target = domain,
                     Code = DesiredStateCodes.DnsOverTlsAllSupportedRequired,
-                    Message = $"Desired state requires DNS over TLS on all probed servers, but '{key}' was not supported."
+                    Message = $"Desired state requires DNS over TLS on all probed servers, but support was not established for '{key}' ({res.Outcome})."
                 });
-                continue;
             }
 
-            if (!res.Supported) continue;
+            if (!res.Supported && !res.TlsHandshakeSucceeded) continue;
 
             if (desired.RequireCertificateValid == true && res.CertificateValid == false) {
                 sink.Assessments.Add(new Assessment {

@@ -57,7 +57,8 @@ public class TestCtTimelineAnalysis
         var expectedBuckets = new Dictionary<string, (int Certificates, int Issuers)>(StringComparer.OrdinalIgnoreCase);
         var certRows = new[]
         {
-            new { Issuer = "Issuer A", Entry = entry1 },
+            // Certificate 1001 dates from its earlier duplicate entry.
+            new { Issuer = "Issuer A", Entry = entryDup },
             new { Issuer = "Issuer A", Entry = entry2 },
             new { Issuer = "Issuer B", Entry = entry3 }
         };
@@ -91,6 +92,57 @@ public class TestCtTimelineAnalysis
         Assert.Equal(CtCertificateValidityStatus.Active, analysis.RecentCertificates[0].ValidityStatus);
     }
 
+    // crt.sh rows for one real issuance: precertificate 29761450106 and its final certificate 29974950817.
+    // crt.sh gives them different ids; they share the issuer and serial number.
+    private const string RealPrecertificateRow = @"{""issuer_ca_id"":286236,""issuer_name"":""C=US, O=Google Trust Services, CN=WE1"",""common_name"":""e6.c.lencr.org"",""name_value"":""e6.c.lencr.org"",""id"":29761450106,""not_before"":""2026-10-03T22:43:41"",""not_after"":""2027-01-01T23:43:37"",""serial_number"":""4a053753581caee2134f96e3eb81d281"",""result_count"":2}";
+    private const string RealFinalCertificateRow = @"{""issuer_ca_id"":286236,""issuer_name"":""C=US, O=Google Trust Services, CN=WE1"",""common_name"":""e6.c.lencr.org"",""name_value"":""e6.c.lencr.org"",""id"":29974950817,""not_before"":""2026-10-03T22:43:41"",""not_after"":""2027-01-01T23:43:37"",""serial_number"":""4a053753581caee2134f96e3eb81d281"",""result_count"":2}";
+
+    [Fact]
+    public async Task CountsPrecertificateAndFinalCertificateAsOneIssuance()
+    {
+        // Both the subdomain and the exact-name query return the same two rows.
+        var json = "[" + RealPrecertificateRow + "," + RealFinalCertificateRow + "]";
+        var analysis = new CertificateTransparencyTimelineAnalysis
+        {
+            QueryOverride = (_, _) => Task.FromResult(json)
+        };
+
+        await analysis.AnalyzeAsync("e6.c.lencr.org", new InternalLogger(), CancellationToken.None);
+
+        Assert.True(analysis.QuerySucceeded);
+        Assert.Equal(4, analysis.CertificateObservationCount);
+        Assert.Equal(1, analysis.UniqueCertificateCount);
+        var issuer = Assert.Single(analysis.IssuerCounts);
+        Assert.Equal(1, issuer.Value);
+        Assert.Equal(1, analysis.ActiveCertificateCount + analysis.ExpiredCertificateCount + analysis.NotYetValidCertificateCount);
+        Assert.Equal(1, Assert.Single(analysis.Timeline).UniqueCertificates);
+
+        var sample = Assert.Single(analysis.RecentCertificates);
+        Assert.Equal(new[] { "29761450106", "29974950817" }, sample.EntryIds);
+    }
+
+    [Fact]
+    public async Task UniqueCertificateCapStillMergesEntriesOfRetainedIssuances()
+    {
+        // The final certificate arrives first; another issuance between it and its precertificate hits the cap.
+        const string otherRow = @"{""issuer_name"":""C=US, O=Example CA, CN=R1"",""common_name"":""www.e6.c.lencr.org"",""id"":1,""not_before"":""2026-10-01T00:00:00"",""not_after"":""2026-12-30T00:00:00"",""serial_number"":""01""}";
+        var json = "[" + RealFinalCertificateRow + "," + otherRow + "," + RealPrecertificateRow + "]";
+        var analysis = new CertificateTransparencyTimelineAnalysis
+        {
+            MaxUniqueCertificates = 1,
+            QueryOverride = (_, _) => Task.FromResult(json)
+        };
+
+        await analysis.AnalyzeAsync("e6.c.lencr.org", new InternalLogger(), CancellationToken.None);
+
+        Assert.True(analysis.ResultsCapped);
+        Assert.Contains(analysis.Assessments, a => a.Code == CtTimelineCodes.ResultsCapped);
+        Assert.Equal(6, analysis.CertificateObservationCount);
+        Assert.Equal(1, analysis.UniqueCertificateCount);
+        var sample = Assert.Single(analysis.RecentCertificates);
+        Assert.Equal(new[] { "29974950817", "29761450106" }, sample.EntryIds);
+    }
+
     [Fact]
     public async Task CapsCtRowsAndProducesCappedAssessment()
     {
@@ -117,13 +169,38 @@ public class TestCtTimelineAnalysis
     }
 
     [Fact]
+    public async Task MarksResultsCappedWhenRowLimitSkipsTheExactNameQuery()
+    {
+        // The subdomain query fills the row limit exactly, so the exact-name query is never sent.
+        var urls = new List<string>();
+        var analysis = new CertificateTransparencyTimelineAnalysis
+        {
+            MaxCtRowsToProcess = 1,
+            QueryOverride = (url, _) =>
+            {
+                urls.Add(url);
+                return Task.FromResult("[" + RealFinalCertificateRow + "]");
+            }
+        };
+
+        await analysis.AnalyzeAsync("e6.c.lencr.org", new InternalLogger(), CancellationToken.None);
+
+        Assert.Single(urls);
+        Assert.Equal(1, analysis.CertificateObservationCount);
+        Assert.True(analysis.ResultsCapped);
+        Assert.Contains(analysis.Assessments, a => a.Code == CtTimelineCodes.ResultsCapped);
+    }
+
+    [Fact]
     public async Task FallsBackToCertSpotterWhenCrtShFails()
     {
         var now = DateTimeOffset.UtcNow;
         var certSpotterJson = $@"
 [
-  {{ ""id"": ""abc-123"", ""dns_names"": [""example.com"", ""www.example.com""], ""not_before"": ""{now.AddDays(-2).ToString("O", CultureInfo.InvariantCulture)}"", ""not_after"": ""{now.AddDays(90).ToString("O", CultureInfo.InvariantCulture)}"", ""revoked"": false }}
+  {{ ""id"": ""abc-123"", ""dns_names"": [""example.com"", ""www.example.com""], ""not_before"": ""{now.AddDays(-2).ToString("O", CultureInfo.InvariantCulture)}"", ""not_after"": ""{now.AddDays(90).ToString("O", CultureInfo.InvariantCulture)}"", ""revoked"": false,
+     ""issuer"": {{ ""friendly_name"": ""Example CA"", ""name"": ""C=US, O=Example CA, CN=Example Issuing CA 1"" }} }}
 ]";
+        string? certSpotterUrl = null;
 
         var analysis = new CertificateTransparencyTimelineAnalysis
         {
@@ -134,6 +211,7 @@ public class TestCtTimelineAnalysis
                     throw new HttpRequestException("Simulated crt.sh outage.");
                 }
 
+                certSpotterUrl = url;
                 return Task.FromResult(certSpotterJson);
             }
         };
@@ -144,7 +222,10 @@ public class TestCtTimelineAnalysis
         Assert.Equal(1, analysis.CertificateObservationCount);
         Assert.Equal(1, analysis.UniqueCertificateCount);
         Assert.Equal(1, analysis.ActiveCertificateCount);
-        Assert.Equal(0, analysis.DistinctIssuerCount);
+        // CertSpotter leaves the issuer out unless asked; without it every series would read as issuer unknown.
+        Assert.Contains("expand=issuer", certSpotterUrl);
+        Assert.Equal(1, analysis.DistinctIssuerCount);
+        Assert.Equal("Example CA", Assert.Single(analysis.RenewalSeries).Issuer);
         Assert.Single(analysis.RecentCertificates);
         Assert.Equal("example.com", analysis.RecentCertificates[0].CommonName);
         Assert.DoesNotContain(analysis.Assessments, a => a.Code == CtTimelineCodes.QueryFailed);
@@ -177,5 +258,29 @@ public class TestCtTimelineAnalysis
         Assert.True(analysis.QuerySucceeded);
         Assert.Equal(1, analysis.CertificateObservationCount);
         Assert.Single(analysis.RecentCertificates);
+    }
+
+    [Fact]
+    public async Task TrimmingTheDisplayedMonthsLeavesTheHistoryComplete()
+    {
+        var now = DateTimeOffset.UtcNow;
+        string Row(int id, DateTimeOffset entry) =>
+            $@"{{ ""id"": {id}, ""issuer_name"": ""Issuer A"", ""entry_timestamp"": ""{entry.ToString("O", CultureInfo.InvariantCulture)}"", ""not_before"": ""{entry.ToString("O", CultureInfo.InvariantCulture)}"", ""not_after"": ""{entry.AddDays(90).ToString("O", CultureInfo.InvariantCulture)}"", ""common_name"": ""example.com"", ""name_value"": ""example.com"" }}";
+        string json = "[" + Row(1, now.AddDays(-5)) + "," + Row(2, now.AddDays(-70)) + "," + Row(3, now.AddDays(-140)) + "]";
+
+        var analysis = new CertificateTransparencyTimelineAnalysis
+        {
+            CrtShExactUrlTemplate = string.Empty,
+            MaxTimelineBuckets = 1,
+            QueryOverride = (_, _) => Task.FromResult(json)
+        };
+
+        await analysis.AnalyzeAsync("example.com", new InternalLogger(), CancellationToken.None);
+
+        Assert.Single(analysis.Timeline);
+        Assert.True(analysis.TimelineTruncated);
+        Assert.False(analysis.ResultsCapped);
+        Assert.Equal(3, analysis.UniqueCertificateCount);
+        Assert.Equal(1, analysis.IssuedLast30Days);
     }
 }

@@ -7,7 +7,10 @@ namespace DomainDetective {
         /// <summary>
         /// Verifies the certificate for a website. If no scheme is provided in <paramref name="url"/>, "https://" is assumed.
         /// </summary>
-        public async Task VerifyWebsiteCertificate(string url, int port = 443, CancellationToken cancellationToken = default) {
+        public Task VerifyWebsiteCertificate(string url, int port = 443, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.CERT, () => VerifyWebsiteCertificateDirectCore(url, port, cancellationToken), cancellationToken, ownerDomain: url);
+
+        private async Task VerifyWebsiteCertificateDirectCore(string url, int port = 443, CancellationToken cancellationToken = default) {
             ValidatePort(port);
             if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                 !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) {
@@ -22,13 +25,15 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="domainName">Domain or host (port optional).</param>
         /// <param name="cancellationToken">Cancellation token.</param>
-        public async Task VerifyWebsiteHttps(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyWebsiteHttps(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.HTTP, () => VerifyWebsiteHttpsDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyWebsiteHttpsDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
             var host = ValidateHostName(domainName);
-            var hasPort = host.Contains(":");
-            var url = hasPort ? $"https://{host}" : $"https://{host}";
+            var url = $"https://{host}";
             HttpAnalysis.Subject = url;
             // Collect headers + body for mixed content detection, HSTS and modern headers
             await HttpAnalysis.AnalyzeUrl(url, checkHsts: true, logger: _logger, collectHeaders: true, captureBody: true, cancellationToken: cancellationToken);
@@ -37,7 +42,10 @@ namespace DomainDetective {
         /// <summary>
         /// Performs an HTTPS security check collecting key headers and scanning for mixed content, with request customization options.
         /// </summary>
-        public async Task VerifyWebsiteHttps(string domainName, HttpRequestOptions requestOptions, bool captureBody = true, CancellationToken cancellationToken = default) {
+        public Task VerifyWebsiteHttps(string domainName, HttpRequestOptions requestOptions, bool captureBody = true, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.HTTP, () => VerifyWebsiteHttpsDirectCore(domainName, requestOptions, captureBody, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyWebsiteHttpsDirectCore(string domainName, HttpRequestOptions requestOptions, bool captureBody = true, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -46,8 +54,7 @@ namespace DomainDetective {
             }
 
             var host = ValidateHostName(domainName);
-            var hasPort = host.Contains(":");
-            var url = hasPort ? $"https://{host}" : $"https://{host}";
+            var url = $"https://{host}";
             HttpAnalysis.Subject = url;
             await HttpAnalysis.AnalyzeUrl(url, checkHsts: true, logger: _logger, collectHeaders: true, captureBody: captureBody, cancellationToken: cancellationToken, requestOptions: requestOptions);
         }
@@ -55,7 +62,10 @@ namespace DomainDetective {
         /// <summary>
         /// Performs a basic HTTP check without enforcing HTTPS.
         /// </summary>
-        public async Task VerifyPlainHttp(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyPlainHttp(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.HTTP, () => VerifyPlainHttpDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyPlainHttpDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -64,7 +74,7 @@ namespace DomainDetective {
                 throw new ArgumentException($"Invalid host name '{domainName}'.", nameof(domainName));
             }
 
-            var host = ValidateHostName(uri.Host);
+            var host = ValidateHostName(EndpointHostNormalizer.FormatUriHost(uri));
             var hostWithPort = uri.IsDefaultPort ? host : $"{host}:{uri.Port}";
             UpdateIsPublicSuffix(host);
             HttpAnalysis.Subject = $"http://{hostWithPort}";
@@ -74,7 +84,10 @@ namespace DomainDetective {
         /// <summary>
         /// Performs a basic HTTP check without enforcing HTTPS, with request customization options.
         /// </summary>
-        public async Task VerifyPlainHttp(string domainName, HttpRequestOptions requestOptions, CancellationToken cancellationToken = default) {
+        public Task VerifyPlainHttp(string domainName, HttpRequestOptions requestOptions, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.HTTP, () => VerifyPlainHttpDirectCore(domainName, requestOptions, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyPlainHttpDirectCore(string domainName, HttpRequestOptions requestOptions, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -86,7 +99,7 @@ namespace DomainDetective {
                 throw new ArgumentException($"Invalid host name '{domainName}'.", nameof(domainName));
             }
 
-            var host = ValidateHostName(uri.Host);
+            var host = ValidateHostName(EndpointHostNormalizer.FormatUriHost(uri));
             var hostWithPort = uri.IsDefaultPort ? host : $"{host}:{uri.Port}";
             UpdateIsPublicSuffix(host);
             HttpAnalysis.Subject = $"http://{hostWithPort}";

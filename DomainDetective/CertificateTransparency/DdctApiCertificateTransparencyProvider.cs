@@ -126,11 +126,15 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         {
             ProviderId = ProviderId,
             Certificates = [
-                CtCertificateRecord.FromDer(
+                WithFirstObservation(CtCertificateRecord.FromLoggedDer(
                     ProviderId,
                     der,
+                    verifiedCertificate: null,
                     providerCertificateId: latest.Sha256Fingerprint,
-                    entryTimestampUtc: latest.LastCtObservedAtUtc ?? latest.FirstCtObservedAtUtc)
+                    entryTimestampUtc: latest.LastCtObservedAtUtc ?? latest.FirstCtObservedAtUtc,
+                    tbsSha256: latest.TbsSha256,
+                    isPrecertificate: latest.IsPrecertificate,
+                    detailLevel: CtCertificateRecordDetailLevel.Full), latest.FirstCtObservedAtUtc)
             ],
             DiscoveredNames = certificates
                 .Select(static item => CertificateTransparencyNameUtility.Normalize(item.MatchedName))
@@ -228,11 +232,15 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         {
             ProviderId = ProviderId,
             Certificates = [
-                CtCertificateRecord.FromDer(
+                CtCertificateRecord.FromLoggedDer(
                     ProviderId,
                     der,
+                    verifiedCertificate: null,
                     providerCertificateId: latestMatch.Sha256Fingerprint,
-                    entryTimestampUtc: latestMatch.CtObservedAtUtc)
+                    entryTimestampUtc: latestMatch.CtObservedAtUtc,
+                    tbsSha256: latestMatch.TbsSha256,
+                    isPrecertificate: latestMatch.IsPrecertificate,
+                    detailLevel: CtCertificateRecordDetailLevel.Full)
             ],
             DiscoveredNames = matchingNames
                 .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase)
@@ -345,11 +353,15 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         foreach (DdctCertificateSearchDto item in selectedCertificates)
         {
             byte[] der = await DownloadCertificateDerAsync(item.Sha256Fingerprint, cancellationToken).ConfigureAwait(false);
-            certificates.Add(CtCertificateRecord.FromDer(
+            certificates.Add(WithFirstObservation(CtCertificateRecord.FromLoggedDer(
                 ProviderId,
                 der,
+                verifiedCertificate: null,
                 providerCertificateId: item.Sha256Fingerprint,
-                entryTimestampUtc: item.LastCtObservedAtUtc ?? item.FirstCtObservedAtUtc));
+                entryTimestampUtc: item.LastCtObservedAtUtc ?? item.FirstCtObservedAtUtc,
+                tbsSha256: item.TbsSha256,
+                isPrecertificate: item.IsPrecertificate,
+                detailLevel: CtCertificateRecordDetailLevel.Full), item.FirstCtObservedAtUtc));
         }
 
         return new CtCertificateQueryResult
@@ -432,6 +444,16 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         using Stream stream = await ReadContentStreamAsync(response.Content, cancellationToken).ConfigureAwait(false);
         T? payload = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken).ConfigureAwait(false);
         return payload ?? throw new InvalidOperationException("DDCT API returned an empty JSON payload.");
+    }
+
+    // DDCT tracks the first and the latest CT observation. The entry timestamp keeps the latest one; issuance-based
+    // views (first seen, recent issuance) read the first.
+    private static CtCertificateRecord WithFirstObservation(CtCertificateRecord record, DateTimeOffset? firstObservedUtc)
+    {
+        record.FirstEntryTimestampUtc = firstObservedUtc;
+        // Without a first observation the issuance date is unknown; the latest observation must not stand in for it.
+        record.TracksFirstObservation = true;
+        return record;
     }
 
     private async Task<byte[]> DownloadCertificateDerAsync(string sha256Fingerprint, CancellationToken cancellationToken)
@@ -651,6 +673,8 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         public DateTimeOffset? LastCtObservedAtUtc { get; init; }
         public DateTimeOffset? LastIngestedByDdctAtUtc { get; init; }
         public string MatchedName { get; init; } = string.Empty;
+        public bool? IsPrecertificate { get; init; }
+        public string? TbsSha256 { get; init; }
     }
 
     private sealed class DdctObservationDto
@@ -669,6 +693,7 @@ public sealed class DdctApiCertificateTransparencyProvider : ICtCertificateTrans
         public string LogUrl { get; init; } = string.Empty;
         public long EntryIndex { get; init; }
         public string EntryType { get; init; } = string.Empty;
-        public bool IsPrecertificate { get; init; }
+        public bool? IsPrecertificate { get; init; }
+        public string? TbsSha256 { get; init; }
     }
 }

@@ -63,7 +63,7 @@ public static partial class DesiredStateEvaluator {
                 Category = "DesiredState",
                 Target = domain,
                 Code = DesiredStateCodes.DnsHealthServersUnresponsive,
-                Message = "Desired state requires all authoritative servers to respond to DNS health queries, but some did not."
+                Message = "Desired state requires confirmed authoritative server responsiveness. " + dnsHealth.ResponsivenessSummary
             });
         }
 
@@ -73,7 +73,9 @@ public static partial class DesiredStateEvaluator {
                 Category = "DesiredState",
                 Target = domain,
                 Code = DesiredStateCodes.DnsHealthSoaSerialInconsistent,
-                Message = "Desired state requires SOA serial to be consistent across authoritative servers, but it differed."
+                Message = dnsHealth.SoaSerialConsistency == DnsHealthConsistencyStatus.Inconsistent
+                    ? "Desired state requires SOA serial consistency, but observed authoritative serials differ."
+                    : "Desired state requires SOA serial consistency, but authoritative evidence is incomplete."
             });
         }
 
@@ -83,7 +85,9 @@ public static partial class DesiredStateEvaluator {
                 Category = "DesiredState",
                 Target = domain,
                 Code = DesiredStateCodes.DnsHealthApexInconsistent,
-                Message = "Desired state requires apex A/AAAA answers to be consistent across authoritative servers, but they differed."
+                Message = dnsHealth.ApexAddressesConsistency == DnsHealthConsistencyStatus.Inconsistent
+                    ? "Desired state requires apex A/AAAA consistency, but observed authoritative answers differ."
+                    : "Desired state requires apex A/AAAA consistency, but authoritative evidence is incomplete."
             });
         }
     }
@@ -93,7 +97,20 @@ public static partial class DesiredStateEvaluator {
             return;
         }
 
-        if (desired.RequireMatchesParent == true && !ns.DelegationMatches) {
+        bool matchKnown = ns.NsLookupComplete && ns.ParentNsRecords.Count > 0;
+        bool gluePresenceKnown = ns.GluePresenceKnown;
+        bool glueConsistencyKnown = ns.GlueConsistencyKnown;
+        if ((desired.RequireMatchesParent == true && !matchKnown)
+            || (desired.RequireGlueComplete == true && !gluePresenceKnown)
+            || (desired.RequireGlueConsistent == true && !glueConsistencyKnown)) {
+            sink.Assessments.Add(new Assessment {
+                Severity = AssessmentSeverity.Warning, Category = "DesiredState", Target = domain,
+                Code = DesiredStateCodes.DelegationEvidenceIncomplete,
+                Message = "Parent delegation or glue evidence is incomplete; the requested delegation requirements could not all be verified."
+            });
+        }
+
+        if (desired.RequireMatchesParent == true && matchKnown && !ns.DelegationMatches) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Error,
                 Category = "DesiredState",
@@ -103,7 +120,7 @@ public static partial class DesiredStateEvaluator {
             });
         }
 
-        if (desired.RequireGlueComplete == true && !ns.GlueRecordsComplete) {
+        if (desired.RequireGlueComplete == true && gluePresenceKnown && !ns.GlueRecordsComplete) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Warning,
                 Category = "DesiredState",
@@ -113,7 +130,7 @@ public static partial class DesiredStateEvaluator {
             });
         }
 
-        if (desired.RequireGlueConsistent == true && !ns.GlueRecordsConsistent) {
+        if (desired.RequireGlueConsistent == true && glueConsistencyKnown && !ns.GlueRecordsConsistent) {
             sink.Assessments.Add(new Assessment {
                 Severity = AssessmentSeverity.Warning,
                 Category = "DesiredState",
@@ -183,4 +200,3 @@ public static partial class DesiredStateEvaluator {
         }
     }
 }
-

@@ -137,6 +137,9 @@ public sealed class FtpTlsResult : IDisposable {
     /// <summary>Certificate chain captured during negotiation.</summary>
     public List<X509Certificate2> Chain { get; } = new();
 
+    /// <summary>Key and signature hash of every certificate in <see cref="Chain"/>, server certificate first. Information only: the Chrome P-256 CA key verdict applies to HTTPS website certificates, not to this protocol.</summary>
+    public List<CertificateChainKey> ChainKeys => CertificateChainKeyInspector.Describe(Chain);
+
     /// <summary>Best-effort failure reason.</summary>
     public string? FailureReason { get; set; }
 
@@ -276,6 +279,9 @@ public sealed class FtpTlsAnalysis {
             SetFailure(result, exception);
             logger.WriteVerbose("FTP TLS probe timed out for {0}:{1}.", endpoint.HostName, endpoint.Port);
             return result;
+        } catch (OperationCanceledException) {
+            result.Dispose();
+            throw;
         } catch (Exception ex) when (ex is not OperationCanceledException) {
             SetFailure(result, ex);
             logger.WriteVerbose("FTP TLS probe failed for {0}:{1}: {2}", endpoint.HostName, endpoint.Port, ex.Message);

@@ -33,14 +33,40 @@ internal sealed class TlsRecommendations : IRecommendationProvider {
         map[TlsCodes.SctMissing] = new RecommendationAdvice {
             Code = TlsCodes.SctMissing,
             Title = "No embedded SCTs in certificate",
-            Why = "Embedded Signed Certificate Timestamps (SCTs) provide immediate CT transparency without relying on Expect-CT.",
-            How = "Obtain certificates from CAs that embed SCTs or use TLS extension SCT delivery.",
-            Links = new [] { "https://www.rfc-editor.org/rfc/rfc6962" },
+            Why = "Chrome and Apple platforms reject publicly trusted certificates without enough SCTs. SCTs delivered through the TLS extension or OCSP stapling were not observed by this check.",
+            How = "Obtain certificates from a CA that embeds SCTs, or confirm that the server delivers SCTs through the TLS extension.",
+            Links = new [] { "https://www.rfc-editor.org/rfc/rfc6962", "https://googlechrome.github.io/CertificateTransparency/ct_policy.html", "https://support.apple.com/en-us/103214" },
             Domain = RecommendationDomain.Tls,
             Tags = new [] { "ct", "sct" },
-            Impact = "CT-monitoring relies on external validation; some clients prefer embedded SCTs.",
+            Impact = "Expected for private CAs; a publicly trusted certificate without SCTs fails in Chrome and Safari unless SCTs arrive another way.",
             Effort = RecommendationEffort.Low,
             Verify = "Inspect certificate extension 1.3.6.1.4.1.11129.2.4.2 to contain SCT list."
+        };
+
+        map[TlsCodes.SctInvalid] = new RecommendationAdvice {
+            Code = TlsCodes.SctInvalid,
+            Title = "Embedded SCTs are malformed or do not verify",
+            Why = "Browsers ignore SCTs whose list cannot be parsed or whose signature does not verify against the CT log key.",
+            How = "Reissue the certificate from the CA and report the faulty SCTs to it.",
+            Links = new [] { "https://www.rfc-editor.org/rfc/rfc6962#section-3.2" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "ct", "sct" },
+            Impact = "Invalid SCTs do not count toward browser CT policies and can cause connection failures.",
+            Effort = RecommendationEffort.Low,
+            Verify = "Every embedded SCT signature verifies against its log key."
+        };
+
+        map[TlsCodes.CtPolicyNotCompliant] = new RecommendationAdvice {
+            Code = TlsCodes.CtPolicyNotCompliant,
+            Title = "Embedded SCTs do not meet a browser CT policy",
+            Why = "Chrome and Apple require SCTs from enough distinct, approved CT logs and operators for the certificate lifetime.",
+            How = "Reissue the certificate from a CA that embeds SCTs meeting current policy, or deliver compliant SCTs through the TLS extension.",
+            Links = new [] { "https://googlechrome.github.io/CertificateTransparency/ct_policy.html", "https://support.apple.com/en-us/103214" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "ct", "sct" },
+            Impact = "Unless SCTs arrive through the TLS extension, the affected browser rejects the certificate.",
+            Effort = RecommendationEffort.Medium,
+            Verify = "Embedded SCT policy results report Compliant for Chrome and Apple."
         };
 
         map[TlsCodes.OcspMustStapleMissing] = new RecommendationAdvice {
@@ -132,6 +158,69 @@ internal sealed class TlsRecommendations : IRecommendationProvider {
             Impact = "Protects historical traffic even if long-term keys are compromised.",
             Effort = RecommendationEffort.Low,
             Verify = "Confirm handshake negotiates an ECDHE or DHE cipher suite."
+        };
+        map[TlsCodes.ChainCaKeyP256] = new RecommendationAdvice {
+            Code = TlsCodes.ChainCaKeyP256,
+            Title = "CA in the chain uses an EC P-256 key",
+            Why = ChromeP256Exposure.Impact,
+            How = ChromeP256Exposure.OwnerAction,
+            Links = new [] { "https://blog.google/security/keeping-https-connections-safe-in-chrome/" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "tls", "certificate", "chain", "chrome" },
+            Impact = $"Distrusted in Chrome from {ChromeP256Exposure.DistrustDateText} unless the chain changes.",
+            Effort = RecommendationEffort.Medium,
+            Verify = "Every intermediate and root in the served chain reports a P-384 or RSA key."
+        };
+
+        map[TlsCodes.ChainWeakSignatureHash] = new RecommendationAdvice {
+            Code = TlsCodes.ChainWeakSignatureHash,
+            Title = "Certificate in the chain is signed with SHA-1 or MD5",
+            Why = "Signatures with SHA-1 or MD5 can be forged by collision attacks, and current browsers reject them below the root.",
+            How = "Reissue the certificate, or serve a current intermediate, signed with SHA-256 or stronger.",
+            Links = new [] { "https://www.rfc-editor.org/rfc/rfc9155" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "tls", "certificate", "chain", "sha1" },
+            Impact = "Browsers and most TLS clients refuse the chain.",
+            Effort = RecommendationEffort.Medium,
+            Verify = "Every certificate below the root reports a SHA-256 or stronger signature."
+        };
+        map[TlsCodes.PostQuantumNotSupported] = new RecommendationAdvice {
+            Code = TlsCodes.PostQuantumNotSupported,
+            Title = "Post-quantum key exchange not negotiated",
+            Why = "Traffic recorded today could be decrypted later if a quantum computer breaks X25519 and ECDH. Current browsers offer the hybrid X25519MLKEM768 group, which keeps the classical exchange and adds ML-KEM.",
+            How = "Enable X25519MLKEM768 on the TLS endpoint: a TLS library that implements it (for example OpenSSL 3.5 or later), or a CDN or load balancer that offers it. It needs TLS 1.3.",
+            Links = new [] { "https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "tls", "post-quantum", "kex" },
+            Impact = "Readiness only: no client fails today.",
+            Effort = RecommendationEffort.Medium,
+            Verify = "A ClientHello offering X25519MLKEM768 gets a ServerHello that selects it."
+        };
+
+        map[TlsCodes.PostQuantumHelloRejected] = new RecommendationAdvice {
+            Code = TlsCodes.PostQuantumHelloRejected,
+            Title = "Server fails a ClientHello that offers post-quantum key exchange",
+            Why = "A ClientHello with an X25519MLKEM768 key share is over 1,200 bytes and usually spans two TCP segments. Some servers, load balancers and firewalls fail it, so clients that offer the group by default cannot connect.",
+            How = "Update the TLS endpoint or the device in front of it so it accepts the larger ClientHello and ignores groups it does not support, or enable X25519MLKEM768.",
+            Links = new [] { "https://tldr.fail/" },
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "tls", "post-quantum", "compatibility" },
+            Impact = "Browsers that offer X25519MLKEM768 may fail to connect.",
+            Effort = RecommendationEffort.Medium,
+            Verify = "A ClientHello offering X25519MLKEM768 gets a ServerHello or HelloRetryRequest."
+        };
+
+        // Positive signal (informational)
+        map[TlsCodes.PostQuantumSupported] = new RecommendationAdvice {
+            Code = TlsCodes.PostQuantumSupported,
+            Title = "Post-quantum key exchange negotiated",
+            Why = "The hybrid X25519MLKEM768 exchange protects session keys against later decryption by a quantum computer while keeping classical security.",
+            How = "Keep X25519MLKEM768 enabled when upgrading the TLS endpoint.",
+            Domain = RecommendationDomain.Tls,
+            Tags = new [] { "tls", "post-quantum", "kex" },
+            Impact = "Session keys are protected against harvest-now, decrypt-later attacks.",
+            Effort = RecommendationEffort.Low,
+            Verify = "A ClientHello offering X25519MLKEM768 gets a ServerHello that selects it."
         };
     }
 }

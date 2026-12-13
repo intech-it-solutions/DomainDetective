@@ -60,13 +60,17 @@ public static class DnssecNarrative
             foreach (var key in analysis.DnsKeys)
             {
                 var parts = key.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length > 3 && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var alg))
+                if (parts.Length <= 3)
                 {
-                    var name = DNSKeyAnalysis.AlgorithmName(alg);
-                    if (!string.IsNullOrEmpty(name))
-                    {
-                        algs.Add(name);
-                    }
+                    continue;
+                }
+                // DnsClientX writes algorithms it knows by mnemonic and the rest by number.
+                var name = int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var alg)
+                    ? DNSKeyAnalysis.AlgorithmName(alg)
+                    : parts[2].ToUpperInvariant();
+                if (!string.IsNullOrEmpty(name))
+                {
+                    algs.Add(name);
                 }
             }
             var distinct = algs.Distinct().ToList();
@@ -89,7 +93,14 @@ public static class DnssecNarrative
             det.Add($"Closest enclosing DNSKEY zone: {analysis.ValidatedZone}");
             det.Add($"Validation evidence: {analysis.ValidationMethod}");
         }
-        hi.Add(analysis.DsMatch ? "DS and DNSKEY match." : "DS and DNSKEY mismatch.");
+        if (analysis.SubjectAuthenticData) {
+            det.Add("The resolver set the Authenticated Data (AD) flag on the subject response.");
+        }
+        if (analysis.DsMatch) {
+            hi.Add("DS and DNSKEY match.");
+        } else if (analysis.DsRecords.Count > 0) {
+            hi.Add("Local validation did not confirm a DS and DNSKEY match.");
+        }
         if (analysis.KeyExpiresSoon)
         {
             hi.Add("Some signatures expire soon.");

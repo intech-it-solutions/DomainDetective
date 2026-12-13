@@ -17,7 +17,7 @@ Adds a DNSBL provider entry to an analysis object.
 Removes all DNSBL providers from an analysis object.
 
 ### [Export-DDSecurityReport](Export-DDSecurityReport.md)
-Composes a security report (Word/HTML) from pipeline view objects (SPF/DKIM/DMARC).
+Exports an assessment as Word, PDF, HTML, Excel, JSON or Markdown from pipeline view objects.
 
 ### [Get-DDApexAddressInfo](Get-DDApexAddressInfo.md)
 Gets apex A/AAAA analysis including PTR, FCrDNS, ASN and RPKI details.
@@ -276,6 +276,9 @@ Stops a running uptime monitor.
 
 ### [Test-DDAgentReadiness](Test-DDAgentReadiness.md)
 Assesses whether a website exposes machine-readable resources useful to AI crawlers and agents.
+
+### [Test-DDCertificateRenewal](Test-DDCertificateRenewal.md)
+Shows which public certificates under a domain are renewed by hand.
 
 ### [Test-DDDesiredState](Test-DDDesiredState.md)
 Validates domains against an organization-specific desired state baseline.

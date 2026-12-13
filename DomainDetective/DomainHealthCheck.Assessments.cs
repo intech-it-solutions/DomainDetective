@@ -7,6 +7,7 @@ public partial class DomainHealthCheck
 {
     private static readonly Func<DomainHealthCheck, IHasAssessments?>[] _assessmentProviderGetters =
     {
+        static h => h,
         static h => h.DmarcAnalysis,
         static h => h.SpfAnalysis,
         static h => h.DKIMAnalysis,
@@ -74,7 +75,8 @@ public partial class DomainHealthCheck
         static h => h.DnsTraceAnalysis,
         static h => h.CtTimelineAnalysis,
         static h => h.IpEnrichmentAnalysis,
-        static h => h.DnsPropagationSet
+        static h => h.DnsPropagationSet,
+        static h => h.DnsResolverAssessment
     };
 
     /// <summary>

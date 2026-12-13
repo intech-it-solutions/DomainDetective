@@ -2,6 +2,10 @@ namespace DomainDetective;
 
 internal static class DmarcCodes {
     public const string AlignmentMismatch = "DMARC.Alignment.Mismatch";
+    /// <summary>A report address outside the domain whose owner does not authorise receiving its reports.</summary>
+    public const string ExternalReportUnauthorized = "DMARC.Report.ExternalUnauthorized";
+    /// <summary>A report address outside the domain whose owner authorises receiving its reports.</summary>
+    public const string ExternalReportAuthorized = "DMARC.Report.ExternalAuthorized";
     public const string AlignmentInvalid = "DMARC.Alignment.Invalid";
     public const string TagDeprecated = "DMARC.Tag.Deprecated";
     public const string UriInvalid = "DMARC.URI.Invalid";
@@ -15,6 +19,7 @@ internal static class DmarcCodes {
     public const string StartsInvalid = "DMARC.Record.StartsInvalid";
     public const string RecordLengthExceeds = "DMARC.Record.LengthExceeds";
     public const string QueryFailed = "DMARC.Query.Failed";
+    public const string ReportingQueryFailed = "DMARC.Reporting.QueryFailed";
 
     // Positive/posture signals
     /// <summary>DMARC record exists for the domain.</summary>
@@ -41,7 +46,7 @@ internal static class DmarcCodes {
     /// <summary>Strict SPF alignment (aspf=s) is enforced.</summary>
     public const string AlignmentStrictSpf = "DMARC.Alignment.SPF.Strict";
 
-    /// <summary>DMARC policy applies to 100% of mail (pct=100).</summary>
+    /// <summary>A legacy percentage tag pct=100 is published.</summary>
     public const string Percent100 = "DMARC.Percent.100";
     public const string ProviderEnforcementRecommended = "DMARC.Provider.EnforcementRecommended";
     public const string SubdomainPolicyRecommended = "DMARC.SubdomainPolicy.Recommended";

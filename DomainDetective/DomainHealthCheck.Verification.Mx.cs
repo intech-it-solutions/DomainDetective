@@ -12,7 +12,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="domainName">Domain to verify.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyMX(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyMX(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.MX, () => VerifyMXDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyMXDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -23,7 +26,7 @@ namespace DomainDetective {
             }
             var mx = await GetMxRecordsAsync(domainName, cancellationToken);
             MXAnalysis.Subject = domainName;
-            await MXAnalysis.AnalyzeMxRecords(mx, _logger);
+            await MXAnalysis.AnalyzeMxRecords(mx, _logger, cancellationToken);
         }
 
         /// <summary>
@@ -31,13 +34,16 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="mxRecord">MX record text.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task CheckMX(string mxRecord, CancellationToken cancellationToken = default) {
+        public Task CheckMX(string mxRecord, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.MX, () => CheckMXDirectCore(mxRecord, cancellationToken), cancellationToken);
+
+        private async Task CheckMXDirectCore(string mxRecord, CancellationToken cancellationToken = default) {
             await MXAnalysis.AnalyzeMxRecords(new List<DnsAnswer> {
                 new DnsAnswer {
                     DataRaw = mxRecord,
                     Type = DnsRecordType.MX
                 }
-            }, _logger);
+            }, _logger, cancellationToken);
         }
     }
 }

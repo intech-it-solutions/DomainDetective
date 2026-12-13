@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -28,12 +27,6 @@ namespace DomainDetective {
 
         private const int MaxLabelLength = 63;
         private const int MaxHostNameLength = 253;
-        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
-        private static readonly Regex _labelRegex = new(
-            $"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{{0,{MaxLabelLength - 2}}}[a-zA-Z0-9])?$",
-            RegexOptions.Compiled,
-            RegexTimeout);
-
         private static readonly string[] CloudHints = new[] {
             "amazonaws.com", "compute-1.amazonaws.com", "googleusercontent.com", "cloudflare.com", "azure.com", "windows.net",
             "digitalocean.com", "linode.com", "ovh.net", "hetzner", "akamaiedge.net", "akamaitechnologies.com", "fastly.net"
@@ -51,13 +44,26 @@ namespace DomainDetective {
 
             var labels = NormalizeHost(name).Split('.');
             foreach (var label in labels) {
-                if (label.Length > MaxLabelLength || !_labelRegex.IsMatch(label)) {
+                if (label.Length == 0 || label.Length > MaxLabelLength ||
+                    !IsAsciiLetterOrDigit(label[0]) || !IsAsciiLetterOrDigit(label[label.Length - 1])) {
                     return false;
+                }
+
+                for (int index = 1; index < label.Length - 1; index++) {
+                    char character = label[index];
+                    if (character != '-' && !IsAsciiLetterOrDigit(character)) {
+                        return false;
+                    }
                 }
             }
 
             return true;
         }
+
+        private static bool IsAsciiLetterOrDigit(char character) =>
+            (character >= 'a' && character <= 'z') ||
+            (character >= 'A' && character <= 'Z') ||
+            (character >= '0' && character <= '9');
 
         /// <summary>Represents PTR lookup result for a single address.</summary>
         /// <para>Part of the DomainDetective project.</para>
@@ -74,27 +80,54 @@ namespace DomainDetective {
             public bool IsValid => string.Equals(PtrRecord, ExpectedHost, StringComparison.Ordinal);
             /// <summary>True when any PTR hostname resolves back to <see cref="IpAddress"/>.</summary>
             public bool FcrDnsValid { get; set; }
+            /// <summary>
+            /// True when the PTR lookup returned no records and no conclusive answer (for example SERVFAIL or a timeout),
+            /// so a missing PTR record is unknown rather than confirmed.
+            /// </summary>
+            public bool PtrLookupFailed { get; set; }
         }
+
+        private static bool IsConclusive(DnsResponse response) =>
+            string.IsNullOrEmpty(response.Error) && (response.Status == DnsResponseCode.NoError || response.Status == DnsResponseCode.NXDomain);
 
         /// <summary>Gets the collection of PTR results.</summary>
         public List<ReverseDnsResult> Results { get; private set; } = new();
         /// <summary>Indicates whether all MX hosts have matching PTR records.</summary>
         public bool AllValid => Results?.All(r => r.IsValid) == true;
 
-        private async Task<DnsAnswer[]> QueryDns(string name, DnsRecordType type) {
+        /// <summary>
+        /// True when an A or AAAA lookup for a host did not answer conclusively (for example SERVFAIL or a timeout), so
+        /// some of its addresses were never checked.
+        /// </summary>
+        public bool DiscoveryIncomplete { get; private set; }
+
+        // An empty answer alone cannot tell a host without addresses from a failed lookup, so keep the status.
+        private async Task<DnsAnswer[]> QueryHostAddresses(string name, DnsRecordType type, CancellationToken ct) {
             if (QueryDnsOverride != null) {
-                return await QueryDnsOverride(name, type);
+                return await QueryDnsOverride(name, type).WaitWithCancellation(ct);
             }
 
-            return await DnsConfiguration.QueryDNS(name, type);
+            DnsResponse response = await DnsConfiguration.QueryDNSResponse(name, type, cancellationToken: ct);
+            if (!IsConclusive(response)) {
+                DiscoveryIncomplete = true;
+            }
+            return response.Answers ?? Array.Empty<DnsAnswer>();
         }
 
-        private async Task<IEnumerable<DnsResponse>> QueryDnsFull(string name, DnsRecordType type) {
-            if (QueryDnsFullOverride != null) {
-                return await QueryDnsFullOverride(name, type);
+        private async Task<DnsAnswer[]> QueryDns(string name, DnsRecordType type, CancellationToken ct) {
+            if (QueryDnsOverride != null) {
+                return await QueryDnsOverride(name, type).WaitWithCancellation(ct);
             }
 
-            return await DnsConfiguration.QueryFullDNS(new[] { name }, type);
+            return await DnsConfiguration.QueryDNS(name, type, cancellationToken: ct);
+        }
+
+        private async Task<IEnumerable<DnsResponse>> QueryDnsFull(string name, DnsRecordType type, CancellationToken ct) {
+            if (QueryDnsFullOverride != null) {
+                return await QueryDnsFullOverride(name, type).WaitWithCancellation(ct);
+            }
+
+            return await DnsConfiguration.QueryFullDNS(new[] { name }, type, cancellationToken: ct);
         }
 
         /// <summary>
@@ -102,14 +135,17 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="hosts">MX host names.</param>
         /// <param name="logger">Optional diagnostic logger.</param>
-        public async Task AnalyzeHosts(IEnumerable<string> hosts, InternalLogger? logger = null) {
+        public Task AnalyzeHosts(IEnumerable<string> hosts, InternalLogger? logger = null) => AnalyzeHosts(hosts, logger, default);
+
+        internal async Task AnalyzeHosts(IEnumerable<string> hosts, InternalLogger? logger, CancellationToken cancellationToken) {
             var bag = new ConcurrentBag<ReverseDnsResult>();
+            DiscoveryIncomplete = false;
             var hostList = hosts?.Where(h => !string.IsNullOrWhiteSpace(h)).ToList() ?? new List<string>();
             using var semaphore = new SemaphoreSlim(ParallelLookupLimit);
             var tasks = hostList.Select(async host => {
-                await semaphore.WaitAsync();
+                await semaphore.WaitAsync(cancellationToken);
                 try {
-                    var hostResults = await AnalyzeHost(host, logger);
+                    var hostResults = await AnalyzeHost(host, logger, cancellationToken);
                     foreach (var r in hostResults) {
                         bag.Add(r);
                     }
@@ -121,45 +157,53 @@ namespace DomainDetective {
             Results = bag.ToList();
         }
 
-        private async Task<List<ReverseDnsResult>> AnalyzeHost(string host, InternalLogger? logger) {
+        private async Task<List<ReverseDnsResult>> AnalyzeHost(string host, InternalLogger? logger, CancellationToken cancellationToken) {
             var results = new List<ReverseDnsResult>();
             if (string.IsNullOrWhiteSpace(host)) {
                 return results;
             }
 
             using var _collector = logger != null ? AssessmentCollector.ForAnalysis(logger, this, category: "RDNS", target: host) : null;
-            var aTask = QueryDns(host, DnsRecordType.A);
-            var aaaaTask = QueryDns(host, DnsRecordType.AAAA);
+            var aTask = QueryHostAddresses(host, DnsRecordType.A, cancellationToken);
+            var aaaaTask = QueryHostAddresses(host, DnsRecordType.AAAA, cancellationToken);
             await Task.WhenAll(aTask, aaaaTask);
             var aRecords = aTask.Result;
             var aaaaRecords = aaaaTask.Result ?? Array.Empty<DnsAnswer>();
-            foreach (var record in aRecords.Concat(aaaaRecords)) {
+            var addressResults = await Helpers.AuthoritativeDnsProbes.RunAsync(aRecords.Concat(aaaaRecords).ToArray(), async record => {
                 var recData = record.Data ?? record.DataRaw;
                 if (!IPAddress.TryParse(recData, out var ip)) {
-                    continue;
+                    return (ReverseDnsResult?)null;
                 }
 
                 var ptrName = ip.ToPtrFormat() + (ip.AddressFamily == AddressFamily.InterNetworkV6 ? ".ip6.arpa" : ".in-addr.arpa");
                 DnsAnswer[] ptrAnswers;
                 bool truncated = false;
+                bool lookupFailed = false;
                 if (ip.AddressFamily == AddressFamily.InterNetworkV6) {
-                    var resp = await QueryDnsFull(ptrName, DnsRecordType.PTR);
+                    var resp = (await QueryDnsFull(ptrName, DnsRecordType.PTR, cancellationToken)).ToArray();
                     truncated = resp.Any(r => r.IsTruncated);
                     ptrAnswers = resp.SelectMany(r => r.Answers).ToArray();
+                    lookupFailed = !resp.Any(IsConclusive);
                     if (truncated) {
                         if (QueryDnsOverride != null) {
-                            ptrAnswers = await QueryDnsOverride(ptrName, DnsRecordType.PTR);
+                            ptrAnswers = await QueryDnsOverride(ptrName, DnsRecordType.PTR).WaitWithCancellation(cancellationToken);
                         } else {
-                            var tcpConfig = new DnsConfiguration(DnsEndpoint.SystemTcp, DnsConfiguration.DnsSelectionStrategy);
-                            ptrAnswers = await tcpConfig.QueryDNS(ptrName, DnsRecordType.PTR);
+                            using var tcpConfig = new DnsConfiguration(DnsEndpoint.SystemTcp, DnsConfiguration.DnsSelectionStrategy);
+                            ptrAnswers = await tcpConfig.QueryDNS(ptrName, DnsRecordType.PTR, cancellationToken: cancellationToken);
                         }
                         if (ptrAnswers.Length == 0) {
+                            lookupFailed = true;
                             logger?.WriteWarningCode(ReverseDnsCodes.TruncatedNoRecords, $"PTR query for {ip} was truncated and returned no records after TCP retry");
                         }
                     }
+                } else if (QueryDnsOverride != null) {
+                    ptrAnswers = await QueryDns(ptrName, DnsRecordType.PTR, cancellationToken);
                 } else {
-                    ptrAnswers = await QueryDns(ptrName, DnsRecordType.PTR);
+                    var response = await DnsConfiguration.QueryDNSResponse(ptrName, DnsRecordType.PTR, cancellationToken: cancellationToken);
+                    ptrAnswers = response.Answers ?? Array.Empty<DnsAnswer>();
+                    lookupFailed = !IsConclusive(response);
                 }
+                lookupFailed &= ptrAnswers.Length == 0;
 
                 var ptrs = new List<string>();
                 foreach (var ans in ptrAnswers) {
@@ -178,15 +222,16 @@ namespace DomainDetective {
                 var result = new ReverseDnsResult {
                     IpAddress = ip.ToString(),
                     PtrRecord = ptr,
-                    ExpectedHost = NormalizeHost(host)
+                    ExpectedHost = NormalizeHost(host),
+                    PtrLookupFailed = lookupFailed
                 };
                 result.PtrRecords.AddRange(ptrs);
 
                 if (ptrs.Count > 0) {
                     logger?.WriteInformationCode(ReverseDnsCodes.PtrRecordPresent, "PTR record present for {0}", ip);
                     foreach (var p in ptrs) {
-                        var fwdATask = QueryDns(p, DnsRecordType.A);
-                        var fwdAaaaTask = QueryDns(p, DnsRecordType.AAAA);
+                        var fwdATask = QueryDns(p, DnsRecordType.A, cancellationToken);
+                        var fwdAaaaTask = QueryDns(p, DnsRecordType.AAAA, cancellationToken);
                         await Task.WhenAll(fwdATask, fwdAaaaTask);
                         if (fwdATask.Result.Concat(fwdAaaaTask.Result).Any(r => string.Equals(r.Data ?? r.DataRaw, ip.ToString(), StringComparison.Ordinal))) {
                             result.FcrDnsValid = true;
@@ -207,9 +252,10 @@ namespace DomainDetective {
                     }
                 }
 
-                results.Add(result);
                 logger?.WriteVerbose($"PTR for {ip} -> {string.Join(", ", ptrs)}");
-            }
+                return result;
+            }, ParallelLookupLimit, cancellationToken).ConfigureAwait(false);
+            results.AddRange(addressResults.Where(result => result != null).Cast<ReverseDnsResult>());
 
             return results;
         }

@@ -11,6 +11,7 @@ public static partial class Converters {
         var recs = RecommendationEngine.FromProblems(analysis.Assessments);
         var positives = RecommendationEngine.FromPositives(analysis.Assessments);
         var narrative = DomainDetective.Narratives.CertificateHttpNarrative.Build(analysis, analysis.Assessments);
+        ChromeP256Verdict p256 = ChromeP256Exposure.Evaluate(analysis, out CertificateChainKey? p256Ca);
         return new CertificateInfo {
             Check = HealthCheckType.CERT,
             Area = AreaForKind(HealthCheckType.CERT),
@@ -20,6 +21,12 @@ public static partial class Converters {
             FailureReason = analysis.FailureReason,
             FailureKind = analysis.FailureKind.ToString(),
             IsValid = analysis.IsValid,
+            ChromeP256Verdict = p256,
+            ChromeP256Ca = p256Ca == null ? null : ChromeP256CaInfo.From(p256Ca),
+            PostQuantumKeyExchange = analysis.PostQuantumKeyExchange,
+            ChainValidationPerformed = analysis.ChainValidationPerformed,
+            HostnameValidationPerformed = analysis.HostnameValidationPerformed,
+            ProvidedCertificateInspection = analysis.ProvidedCertificateInspection,
             HostnameMatch = analysis.HostnameMatch,
             DaysToExpire = analysis.DaysToExpire,
             DaysValid = analysis.DaysValid,
@@ -32,25 +39,44 @@ public static partial class Converters {
             SupportsTls11 = analysis.SupportsTls11,
             SupportsTls12 = analysis.SupportsTls12,
             SupportsTls13 = analysis.SupportsTls13,
+            AnalysisComplete = analysis.AnalysisComplete,
+            CtLookupComplete = analysis.CtLookupComplete,
+            ProtocolSupportComplete = analysis.ProtocolSupportComplete,
+            LegacyProtocolSupportComplete = analysis.LegacyProtocolSupportComplete,
             TlsProtocol = analysis.TlsProtocol.ToString(),
             CipherAlgorithm = analysis.CipherAlgorithm,
             CipherStrength = analysis.CipherStrength,
             CipherSuite = analysis.CipherSuite,
             DhKeyBits = analysis.DhKeyBits,
             SctCount = analysis.SctCount,
+            ValidSctCount = analysis.SctValidation?.ValidCount ?? 0,
+            ChromeCtPolicy = analysis.SctValidation?.Chrome.Compliance,
+            AppleCtPolicy = analysis.SctValidation?.Apple.Compliance,
             OcspMustStaple = analysis.OcspMustStaple,
             OcspStaplingPresent = analysis.OcspStaplingPresent,
-            OcspUrls = analysis.OcspUrls,
-            CrlUrls = analysis.CrlUrls,
+            OcspUrls = analysis.OcspUrls.ToArray(),
+            CrlUrls = analysis.CrlUrls.ToArray(),
             OcspRevoked = analysis.OcspRevoked,
             CrlRevoked = analysis.CrlRevoked,
-            SubjectAlternativeNames = analysis.SubjectAlternativeNames,
+            SubjectAlternativeNames = analysis.SubjectAlternativeNames.ToArray(),
             IsWildcardCertificate = analysis.IsWildcardCertificate,
             SecuresUnrelatedHosts = analysis.SecuresUnrelatedHosts,
             IsSelfSigned = analysis.IsSelfSigned,
             ChainLength = analysis.Chain.Count,
+            ChainsToPublicRoot = analysis.ChainsToPublicRoot,
+            ChainCertificates = analysis.ChainKeys.Select(key => new CertificateChainEntryInfo {
+                Position = key.Index,
+                Role = key.Role.ToString(),
+                Name = key.Name,
+                Key = key.Key.DisplayName,
+                Signature = key.SignatureHashName,
+                Expires = key.NotAfterUtc,
+                Thumbprint = key.Thumbprint,
+                IsP256CaKey = CertificateChainKeyInspector.IsPublicP256CaKey(key, analysis.ChainsToPublicRoot),
+                Concern = CertificateChainKeyInspector.DescribeConcern(key, analysis.ChainsToPublicRoot)
+            }).ToArray(),
             ChainSource = analysis.ChainSource,
-            ChainSourceHistory = analysis.ChainSourceHistory,
+            ChainSourceHistory = analysis.ChainSourceHistory.ToArray(),
             CertificateSubject = analysis.Certificate?.Subject,
             CertificateIssuer = analysis.Certificate?.Issuer,
             ValidFrom = analysis.Certificate?.NotBefore,
@@ -66,13 +92,13 @@ public static partial class Converters {
             AllowsClientAuthentication = analysis.AllowsClientAuthentication,
             AllowsSecureEmail = analysis.AllowsSecureEmail,
             AuthenticationProfile = analysis.AuthenticationProfile,
-            ExtendedKeyUsageOids = analysis.ExtendedKeyUsageOids,
-            ExtendedKeyUsageFriendlyNames = analysis.ExtendedKeyUsageFriendlyNames,
-            Assessments = analysis.Assessments,
+            ExtendedKeyUsageOids = analysis.ExtendedKeyUsageOids.ToArray(),
+            ExtendedKeyUsageFriendlyNames = analysis.ExtendedKeyUsageFriendlyNames.ToArray(),
+            Assessments = analysis.Assessments.ToArray(),
             Status = status,
             WarningCount = warnCount,
             ErrorCount = errCount,
-            Summary = $"{(analysis.IsValid ? "valid" : "invalid")}; host {(analysis.HostnameMatch ? "match" : "mismatch")}; expires {analysis.DaysToExpire}d; grade {analysis.GradeLevel.ToLetter()}; {analysis.KeyAlgorithm} {analysis.KeySize}b",
+            Summary = $"{(analysis.ChainValidationPerformed ? analysis.IsValid ? "valid" : "invalid" : "chain not assessed")}; host {(analysis.HostnameValidationPerformed ? analysis.HostnameMatch ? "match" : "mismatch" : "not assessed")}; expires {analysis.DaysToExpire}d; grade {analysis.GradeLevel.ToLetter()}; {(analysis.ChainKeys.Count > 0 ? analysis.ChainKeys[0].Key.DisplayName : $"{analysis.KeyAlgorithm} {analysis.KeySize}b")}",
             Narrative = narrative,
             Highlights = narrative.Highlights,
             Details = narrative.Details,
@@ -105,6 +131,18 @@ public class CertificateInfo {
     public string FailureKind { get; set; } = string.Empty;
     /// <summary>Gets or sets the is valid value.</summary>
     public bool IsValid { get; set; }
+    /// <summary>Whether Chrome's P-256 CA key distrust affects this website's chain, from the observed chain only.</summary>
+    public ChromeP256Verdict ChromeP256Verdict { get; set; }
+    /// <summary>When affected: the P-256 CA certificate nearest the leaf, with its key, SHA-1 thumbprint and expiry.</summary>
+    public ChromeP256CaInfo? ChromeP256Ca { get; set; }
+    /// <summary>Post-quantum readiness: whether the server negotiates X25519MLKEM768, the TLS versions it accepts and whether the certificate key is classical. Information only.</summary>
+    public PostQuantumKeyExchange PostQuantumKeyExchange { get; set; } = PostQuantumKeyExchange.NotEvaluated;
+    /// <summary>Gets whether system chain trust was evaluated.</summary>
+    public bool ChainValidationPerformed { get; set; }
+    /// <summary>Gets whether a hostname was evaluated.</summary>
+    public bool HostnameValidationPerformed { get; set; }
+    /// <summary>Gets whether this is a supplied certificate inspection.</summary>
+    public bool ProvidedCertificateInspection { get; set; }
     /// <summary>Gets or sets the hostname match value.</summary>
     public bool HostnameMatch { get; set; }
     /// <summary>Gets or sets the days to expire value.</summary>
@@ -129,6 +167,14 @@ public class CertificateInfo {
     public bool SupportsTls12 { get; set; }
     /// <summary>Gets or sets the supports tls13 value.</summary>
     public bool SupportsTls13 { get; set; }
+    /// <summary>Whether all configured analysis phases finished within the whole-analysis budget.</summary>
+    public bool AnalysisComplete { get; set; }
+    /// <summary>Whether certificate transparency discovery finished within its budget.</summary>
+    public bool CtLookupComplete { get; set; }
+    /// <summary>Whether auxiliary TLS version results are conclusive.</summary>
+    public bool ProtocolSupportComplete { get; set; }
+    /// <summary>Whether legacy TLS version results are conclusive.</summary>
+    public bool LegacyProtocolSupportComplete { get; set; }
     /// <summary>Gets or sets the tls protocol value.</summary>
     public string TlsProtocol { get; set; } = string.Empty;
     /// <summary>Gets or sets the cipher algorithm value.</summary>
@@ -139,8 +185,14 @@ public class CertificateInfo {
     public string CipherSuite { get; set; } = string.Empty;
     /// <summary>Gets or sets the dh key bits value.</summary>
     public int DhKeyBits { get; set; }
-    /// <summary>Gets or sets the sct count value.</summary>
+    /// <summary>Gets or sets the number of embedded SCTs.</summary>
     public int SctCount { get; set; }
+    /// <summary>Gets or sets the number of embedded SCTs whose signature verified.</summary>
+    public int ValidSctCount { get; set; }
+    /// <summary>Gets or sets the Chrome CT policy result for embedded SCTs; null when the certificate has no SCT list.</summary>
+    public CtPolicyCompliance? ChromeCtPolicy { get; set; }
+    /// <summary>Gets or sets the Apple CT policy result for embedded SCTs; null when the certificate has no SCT list.</summary>
+    public CtPolicyCompliance? AppleCtPolicy { get; set; }
     /// <summary>Gets or sets the ocsp must staple value.</summary>
     public bool OcspMustStaple { get; set; }
     /// <summary>Gets or sets the ocsp stapling present value.</summary>
@@ -163,6 +215,10 @@ public class CertificateInfo {
     public bool IsSelfSigned { get; set; }
     /// <summary>Gets or sets the chain length value.</summary>
     public int ChainLength { get; set; }
+    /// <summary>Gets or sets whether the chain ends in a publicly trusted root; null when it does not reach a root.</summary>
+    public bool? ChainsToPublicRoot { get; set; }
+    /// <summary>Gets or sets the key and signature of every certificate in the chain, server certificate first.</summary>
+    public IReadOnlyList<CertificateChainEntryInfo> ChainCertificates { get; set; } = System.Array.Empty<CertificateChainEntryInfo>();
     /// <summary>Gets or sets the chain source value.</summary>
     public string ChainSource { get; set; } = string.Empty;
     /// <summary>Gets or sets the chain source history value.</summary>

@@ -5,12 +5,16 @@
 ### C# Library Usage
 
 ```csharp
-// Basic usage
+// Basic usage: the assessment report for every check the run executed
 var healthCheck = new DomainHealthCheck();
 await healthCheck.Verify("example.com");
 
-var report = new DomainSecurityReport(healthCheck, "example.com");
-report.GenerateReport("report.html", openInBrowser: true);
+var items = DomainDetective.Views.Converters.ConvertChecks(healthCheck);
+AssessmentHtmlReport.Generate("report.html", items, openInBrowser: true);
+
+// The same model as JSON
+var assessment = DomainAssessmentBuilder.Build(items);
+File.WriteAllText("report.json", DomainAssessmentJson.Serialize(assessment));
 ```
 
 ### CLI Usage
@@ -19,11 +23,14 @@ report.GenerateReport("report.html", openInBrowser: true);
 # Generate HTML report
 ddcli report example.com
 
-# Generate with specific format and template
-ddcli report example.com --format html --template executive --output executive_report.html
+# Choose the format and output path; HTML uses the assessment layout
+ddcli report example.com --format html --output assessment_report.html
 
-# Generate without opening browser
-ddcli report example.com --no-open
+# Export Word and PDF from the same document build
+ddcli report example.com --format word,pdf --output ./Reports/assessment.docx
+
+# Repeated format flags; the explicit theme applies to HTML
+ddcli report example.com --format html --format pdf --theme dark --output ./Reports/assessment.html
 
 # Include discovery add-ons (can be slow)
 ddcli report example.com --dns-trace --dns-propagation
@@ -32,8 +39,8 @@ ddcli report example.com --dns-trace --dns-propagation
 ddcli RunsList --subject example.com --count 5
 ddcli RunsOpen --subject example.com
 
-# Batch processing
-ddcli report example.com,test.com,demo.com --format html
+# Each report command analyzes one domain; combine report formats in that run
+ddcli report example.com --format html,word,pdf
 ```
 
 ### PowerShell Usage
@@ -45,8 +52,8 @@ Test-DDDomainOverallHealth -DomainName "example.com" -ExportFormat Html
 # HTML report with custom path
 Test-DDDomainOverallHealth -DomainName "example.com" -ExportFormat Html -ExportPath "C:\Reports\exec_report.html"
 
-# HTML dashboard profile (compact KPIs + grids)
-Export-DDSecurityReport -ExportFormat Html -HtmlProfile Dashboard -ExportPath ".\\dashboard.html" {
+# Compose an assessment report from the checks in the block
+Export-DDSecurityReport -ExportFormat Html -ExportPath ".\\assessment.html" {
     Test-DDDomainOverallHealth -DomainName "example.com"
 }
 
@@ -64,8 +71,8 @@ $null = Test-DDDomainOverallHealth -DomainName "example.com" -ExportFormat Html 
 # Export to different formats
 # JSON (implemented)
 Test-DDDomainOverallHealth -DomainName "example.com" -ExportFormat Json -ExportPath "data.json"
-# Word/Excel/Markdown via composition (Excel requires .NET 8.0+ or net472 on Windows)
-Export-DDSecurityReport -ExportFormat Word -ExportPath "report.docx" {
+# Word/PDF/Excel/Markdown from the assessment model
+Export-DDSecurityReport -ExportFormat Word,Pdf -ExportPath "report.docx" {
     Test-DDEmailSpfRecord -DomainName "example.com"
     Test-DDEmailDmarcRecord -DomainName "example.com"
 }
@@ -74,50 +81,44 @@ Export-DDSecurityReport -ExportFormat Excel -ExportPath "report.xlsx" {
     Test-DDEmailDmarcRecord -DomainName "example.com"
 }
 
-# Excel dashboard profile (single overview + dashboard sheet)
-Export-DDSecurityReport -ExportFormat Excel -ExcelProfile Dashboard -ExportPath "dashboard.xlsx" {
-    Test-DDDomainOverallHealth -DomainName "example.com"
-}
-
 Export-DDSecurityReport -ExportFormat Markdown -ExportPath "report.md" {
     Test-DDEmailSpfRecord -DomainName "example.com"
     Test-DDEmailDmarcRecord -DomainName "example.com"
 }
-# PDF (planned)
+# PDF as the only requested format
 Test-DDDomainOverallHealth -DomainName "example.com" -ExportFormat Pdf
 
-# Protocol-specific exports (TODO)
-# You can request export on specific tests; dedicated reports will be added.
-Test-DDEmailSpfRecord -DomainName "example.com" -ExportFormat Html   # TODO: report not yet implemented
-Test-DDEmailDmarcRecord -DomainName "example.com" -ExportFormat Html # TODO: report not yet implemented
 ```
 
 ## Report Types
 
-### 1. HTML Reports (Available)
-- Interactive dashboard with charts
-- Responsive design for mobile/desktop
-- Export capabilities (PDF, Excel from browser)
-- Real-time score calculations
+### 1. HTML reports
+- Assessment verdict, priorities, coverage and per-domain checks
+- Offline styles and scripts, with system/light/dark themes
 
-### 2. Word Reports (Available)
-- Professional document format
-- Executive summary and per-domain sections
-- Print-ready formatting
+### 2. Word and PDF reports
+- The same paper assessment document: cover, verdict, priorities, area table and per-domain chapters
+- An appendix with all checks, scoring notes and raw records
+- PDF conversion through OfficeIMO, including table-of-contents page numbers
+- Combined Word/PDF exports build the document once
 
-### 3. Excel Reports (Available)
-- Overview + per-domain sheets (composition-based)
-- Pivot table ready data grid
-- Multiple worksheets for categories (where applicable)
-### 4. Markdown Reports (Available)
-- Document-style layout mirroring Word
-- Executive summary + per-domain sections
+### 3. Excel reports
+- Summary, Do these first, Checks and Findings sheets
+- One evidence sheet per check type with table evidence
+- Outcome colours use text rather than fills; no merged cells
 
-### 5. PDF Reports (Planned)
-- Print-optimized layout
-- Compliance documentation
-- Digital signatures support
-- Archive-ready format
+### 4. Markdown and MarkdownHtml reports
+- Verdict, numbered priorities, area table and per-domain checks
+- Markdown includes collapsible details; MarkdownHtml also writes the Markdown sidecar
+
+With combined output, a supplied file path provides the base name and each format receives its own extension.
+Use `--format word,pdf` or repeated `--format` flags in the CLI, and `-ExportFormat Word,Pdf` in PowerShell.
+There is no standalone PDF switch. A failed member does not remove successful reports; the CLI returns failure
+if any requested report fails.
+In a multi-format batch, MarkdownHtml uses `<base>.markdown.html` with a `<base>.markdown.md` sidecar,
+leaving `<base>.html` and `<base>.md` for HTML and Markdown. Single-format filenames are unchanged.
+For example, `--format html,pdf,markdown,markdownhtml --output ./Reports/assessment.html` writes
+`assessment.html`, `assessment.pdf`, `assessment.md`, `assessment.markdown.html` and `assessment.markdown.md`.
 
 ## Artifacts
 
@@ -130,70 +131,35 @@ Test-DDEmailDmarcRecord -DomainName "example.com" -ExportFormat Html # TODO: rep
 
 Use `RunsList` and `RunsOpen` to discover and open recent runs from the index.
 
-## Templates
+## HTML Layout and Compatibility
 
-### Default Template
-- Comprehensive overview
-- All security checks visible
-- Technical details included
-- Suitable for IT teams
+Every HTML report uses the assessment layout: summary, coverage matrix, filterable checks and domain sections.
+The report follows the viewer's light or dark theme by default.
 
-### Executive Template
-- High-level summary
-- Focus on business impact
-- Risk assessment
-- Action items only
-
-### Technical Template
-- Detailed analysis
-- Configuration examples
-- RFC references
-- Implementation guides
-
-### Compliance Template
-- Regulatory focus
-- Audit trail
-- Evidence collection
-- Policy compliance
+The CLI accepts only `--template default`; other templates are rejected before analysis. PowerShell's
+`-HtmlProfile Document` and `-HtmlProfile Dashboard` values are also accepted for compatibility and render the
+assessment report with the same default theme behavior.
 
 ## Scoring System
 
-The security score is calculated based on weighted criteria:
+Completed checks receive scores based on their findings. Incomplete checks retain their known evidence and
+findings without receiving a passing score; area, domain and overall grades are withheld while scored evidence
+is incomplete. Inventory and discovery checks are visible but do not contribute to the score.
 
-| Category | Weight | Checks |
-|----------|--------|--------|
-| **Impersonation** (35%) | | SPF (10pts), DMARC (15pts), DKIM (10pts) |
-| **Privacy** (30%) | | TLS (15pts), MTA-STS (10pts), DANE (5pts) |
-| **Infrastructure** (25%) | | DNSSEC (10pts), NS (5pts), MX (5pts), CAA (5pts) |
-| **Branding** (10%) | | BIMI (5pts), Certificate (5pts) |
-
-### Risk Levels
-- **80-100**: Low Risk 🟢
-- **60-79**: Medium Risk 🟡
-- **40-59**: High Risk 🟠
-- **0-39**: Critical Risk 🔴
+See [assessment scoring](../DomainDetective.Reports.Html/README.md#scoring) for weights, penalties and grade thresholds.
 
 ## Advanced Usage
 
 ### Custom Report Options
 
 ```csharp
-var options = new ReportOptions {
-    Title = "Security Audit - Q4 2024",
-    TemplateName = "Executive",
-    Theme = ReportTheme.Professional,
-    IncludeTechnicalDetails = false,
-    IncludeRecommendations = true,
-    CustomProperties = new Dictionary<string, object> {
-        ["CompanyLogo"] = "/path/to/logo.png",
-        ["ShowHistoricalData"] = true,
-        ["ComparisonDomains"] = new[] { "competitor1.com", "competitor2.com" }
-    }
+var items = DomainDetective.Views.Converters.ConvertChecks(healthCheck);
+var options = new DomainAssessmentOptions { Title = "Domain security assessment" };
+var htmlOptions = new AssessmentHtmlOptions {
+    Theme = HtmlForgeX.ThemeMode.System,
+    ShowInfoFindings = true
 };
-
-// Future API
-var generator = new HtmlReportGenerator();
-var result = await generator.GenerateAsync(healthCheck, options);
+AssessmentHtmlReport.Generate("report.html", items, options, htmlOptions);
 ```
 
 ### Batch Processing with Progress
@@ -208,8 +174,7 @@ foreach (var domain in domains) {
     var hc = new DomainHealthCheck();
     await hc.Verify(domain);
     
-    var report = new DomainSecurityReport(hc, domain);
-    report.GenerateReport($"reports/{domain}.html", false);
+    AssessmentHtmlReport.Generate($"reports/{domain}.html", Converters.ConvertChecks(hc));
     
     reports.Add(new ReportResult { 
         Success = true, 
@@ -217,8 +182,7 @@ foreach (var domain in domains) {
     });
 }
 
-// Generate summary report
-GenerateSummaryReport(reports);
+Console.WriteLine($"Generated {reports.Count} reports.");
 ```
 
 ### Integration with CI/CD
@@ -230,7 +194,7 @@ GenerateSummaryReport(reports);
     ddcli report ${{ vars.DOMAIN }} --format html --output report.html
     
 - name: Upload Report
-  uses: actions/upload-artifact@v2
+  uses: actions/upload-artifact@v7
   with:
     name: security-report
     path: report.html
@@ -238,42 +202,15 @@ GenerateSummaryReport(reports);
 
 ## Customization
 
-### Custom Templates (Coming Soon)
-
-```csharp
-public class CustomTemplate : IHtmlTemplate {
-    public string Name => "Custom";
-    
-    public void Render(TagPage page, SecurityScore score) {
-        // Custom rendering logic
-    }
-}
-
-// Register custom template
-ReportTemplateRegistry.Register(new CustomTemplate());
-```
-
-### Custom Scoring Rules
-
-```csharp
-public class CustomScoringEngine : IScoringEngine {
-    public SecurityScore Calculate(DomainHealthCheck healthCheck) {
-        // Custom scoring logic
-        return new SecurityScore {
-            OverallScore = CalculateCustomScore(healthCheck)
-        };
-    }
-}
-```
+Use `DomainAssessmentOptions` for the report title and domain order, and `AssessmentHtmlOptions` for the
+brand, subtitle, theme and informational finding visibility. These options retain the assessment layout and
+its evidence-based scoring.
 
 ## Examples
 
-See the `DomainDetective.Example` project for complete examples:
-
-- `ExampleHtmlReport.cs` - Basic HTML report generation
-- `ExampleBatchReporting.cs` - Batch processing multiple domains
-- `ExampleCustomTemplate.cs` - Creating custom report templates
-- `ExampleScoringSystem.cs` - Understanding the scoring algorithm
+See [ReportingHtmlExample.cs](../DomainDetective.Example/ReportingHtmlExample.cs) for HTML and JSON generation
+through the assessment model, and the [HTML reports guide](../DomainDetective.Reports.Html/README.md) for options
+and scoring rules.
 
 ## Troubleshooting
 
@@ -289,8 +226,8 @@ See the `DomainDetective.Example` project for complete examples:
    - Verify domain accessibility
 
 3. **Styling issues**
-   - Reports require internet for CDN resources
-   - Use offline mode for air-gapped environments
+   - HTML assessment reports embed their assets for offline viewing
+   - Check browser console errors if an exported file does not render
 
 ### Debug Mode
 

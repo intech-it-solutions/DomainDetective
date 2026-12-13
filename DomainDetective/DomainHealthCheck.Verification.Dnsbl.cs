@@ -11,7 +11,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="domainName">Domain to verify.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyDNSBL(string domainName, CancellationToken cancellationToken = default) {
+        public Task VerifyDNSBL(string domainName, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DNSBL, () => VerifyDNSBLDirectCore(domainName, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyDNSBLDirectCore(string domainName, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -20,7 +23,7 @@ namespace DomainDetective {
             if (IsPublicSuffix) {
                 return;
             }
-            await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(domainName, _logger);
+            await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(domainName, _logger, cancellationToken: cancellationToken);
         }
 
         /// <summary>
@@ -30,7 +33,10 @@ namespace DomainDetective {
         /// <param name="scanMode">Controls which IPs to resolve and check for IP-based DNSBLs.</param>
         /// <param name="clearExisting">Whether to clear previous results prior to running.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task VerifyDNSBLWithMode(string domainName, DomainIpScanMode scanMode, bool clearExisting = true, CancellationToken cancellationToken = default) {
+        public Task VerifyDNSBLWithMode(string domainName, DomainIpScanMode scanMode, bool clearExisting = true, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DNSBL, () => VerifyDNSBLWithModeDirectCore(domainName, scanMode, clearExisting, cancellationToken), cancellationToken, ownerDomain: domainName);
+
+        private async Task VerifyDNSBLWithModeDirectCore(string domainName, DomainIpScanMode scanMode, bool clearExisting = true, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(domainName)) {
                 throw new ArgumentNullException(nameof(domainName));
             }
@@ -39,7 +45,7 @@ namespace DomainDetective {
             if (IsPublicSuffix) {
                 return;
             }
-            await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(domainName, _logger, clearExisting: clearExisting, scanMode: scanMode);
+            await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(domainName, _logger, clearExisting: clearExisting, scanMode: scanMode, cancellationToken: cancellationToken);
         }
 
         /// <summary>
@@ -47,13 +53,16 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="nameOrIpAddress">IP address or domain to query.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task CheckDNSBL(string nameOrIpAddress, CancellationToken cancellationToken = default) {
+        public Task CheckDNSBL(string nameOrIpAddress, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DNSBL, () => CheckDNSBLDirectCore(nameOrIpAddress, cancellationToken), cancellationToken, ownerDomain: nameOrIpAddress);
+
+        private async Task CheckDNSBLDirectCore(string nameOrIpAddress, CancellationToken cancellationToken = default) {
             if (string.IsNullOrWhiteSpace(nameOrIpAddress)) {
                 throw new ArgumentNullException(nameof(nameOrIpAddress));
             }
 
             if (IPAddress.TryParse(nameOrIpAddress, out _)) {
-                await DNSBLAnalysis.AnalyzeDNSBLRecordsMany(new[] { nameOrIpAddress }, _logger, clearExisting: true);
+                await DNSBLAnalysis.AnalyzeDNSBLRecordsMany(new[] { nameOrIpAddress }, _logger, clearExisting: true, cancellationToken: cancellationToken);
             } else {
                 // Validate domain and normalize; throws ArgumentException for invalid names
                 var normalized = NormalizeDomain(nameOrIpAddress);
@@ -66,7 +75,7 @@ namespace DomainDetective {
                     throw new ArgumentException("Invalid IPv4 address.", nameof(nameOrIpAddress));
                 }
                 // For domain: include domain blacklists and resolve MX to check IP-based lists
-                await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(normalized, _logger, clearExisting: true);
+                await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(normalized, _logger, clearExisting: true, cancellationToken: cancellationToken);
             }
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -76,7 +85,10 @@ namespace DomainDetective {
         /// </summary>
         /// <param name="nameOrIpAddresses">Inputs to query.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
-        public async Task CheckDNSBL(string[] nameOrIpAddresses, CancellationToken cancellationToken = default) {
+        public Task CheckDNSBL(string[] nameOrIpAddresses, CancellationToken cancellationToken = default) =>
+            CompleteDirectCheckAsync(HealthCheckType.DNSBL, () => CheckDNSBLDirectCore(nameOrIpAddresses, cancellationToken), cancellationToken, ownerDomains: nameOrIpAddresses);
+
+        private async Task CheckDNSBLDirectCore(string[] nameOrIpAddresses, CancellationToken cancellationToken = default) {
             if (nameOrIpAddresses == null) {
                 throw new ArgumentNullException(nameof(nameOrIpAddresses));
             }
@@ -101,19 +113,19 @@ namespace DomainDetective {
                 }
             }
 
+            using var run = DNSBLAnalysis.BeginQueryRun(cancellationToken);
             if (ips.Count > 0) {
-                await DNSBLAnalysis.AnalyzeDNSBLRecordsMany(ips, _logger, clearExisting: true);
+                await DNSBLAnalysis.AnalyzeDNSBLRecordsMany(ips, _logger, clearExisting: true, cancellationToken: cancellationToken, queryRun: run);
             } else {
                 // ensure previous results are cleared
                 DNSBLAnalysis.Reset();
-                DNSBLAnalysis.Logger = _logger;
             }
 
             if (domains.Count > 0) {
                 // append domain+MX-IP results without clearing IP results
                 bool first = ips.Count == 0;
                 foreach (var d in domains) {
-                    await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(d, _logger, clearExisting: first);
+                    await DNSBLAnalysis.AnalyzeDNSBLRecordsMX(d, _logger, clearExisting: first, cancellationToken: cancellationToken, queryRun: run);
                     first = false;
                 }
             }

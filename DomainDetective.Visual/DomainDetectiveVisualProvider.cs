@@ -1,11 +1,10 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OfficeIMO.Drawing;
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 #if NET8_0_OR_GREATER
+using HtmlTinkerX;
 using Microsoft.Playwright;
 #endif
 
@@ -25,47 +24,19 @@ internal static class DomainDetectiveVisualProvider
             return null;
         }
 
+        if (!OfficeRasterImageDecoder.TryDecode(artifact.ImageBytes, out var image) || image == null)
+        {
+            return null;
+        }
+
         try
         {
-            using var image = Image.Load<Rgba32>(artifact.ImageBytes);
-            var originalWidth = image.Width;
-            var originalHeight = image.Height;
-            image.Mutate(ctx => ctx.Resize(new ResizeOptions
-            {
-                Size = new Size(9, 8),
-                Mode = ResizeMode.Stretch,
-                Sampler = KnownResamplers.Bicubic
-            }).Grayscale());
-
-            ulong hash = 0;
-            var bit = 0;
-            for (var y = 0; y < 8; y++)
-            {
-                for (var x = 0; x < 8; x++)
-                {
-                    var left = image[x, y].R;
-                    var right = image[x + 1, y].R;
-                    if (left > right)
-                    {
-                        hash |= 1UL << bit;
-                    }
-
-                    bit++;
-                }
-            }
-
-            return (hash.ToString("x16"), originalWidth, originalHeight);
+            var hash = OfficeRasterFingerprinting.DifferenceHash(image);
+            return (hash.ToString("x16", CultureInfo.InvariantCulture), image.Width, image.Height);
         }
-        catch (UnknownImageFormatException)
+        catch (ArgumentException exception) when (exception.ParamName == "source")
         {
-            return null;
-        }
-        catch (InvalidImageContentException)
-        {
-            return null;
-        }
-        catch (NotSupportedException)
-        {
+            // A decoded image can still exceed the bounded resampling working set.
             return null;
         }
     }
@@ -92,29 +63,17 @@ internal static class DomainDetectiveVisualProvider
         linkedCts.CancelAfter(options.BrowserCaptureTimeout);
         try
         {
-            using var playwright = await Playwright.CreateAsync()
-                .WaitAsync(linkedCts.Token)
-                .ConfigureAwait(false);
-            await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
+            await using var session = await HtmlBrowser.OpenSessionAsync(url, new HtmlBrowserLaunchOptions
             {
-                Headless = true
-            }).WaitAsync(linkedCts.Token).ConfigureAwait(false);
-            await using var context = await browser.NewContextAsync(new BrowserNewContextOptions
-            {
-                ViewportSize = new ViewportSize
-                {
-                    Width = Math.Max(320, options.BrowserViewportWidth),
-                    Height = Math.Max(240, options.BrowserViewportHeight)
-                },
+                Headless = true,
+                ViewportWidth = Math.Max(320, options.BrowserViewportWidth),
+                ViewportHeight = Math.Max(240, options.BrowserViewportHeight),
                 // Typosquatting probes intentionally continue through invalid certificates.
-                IgnoreHTTPSErrors = options.HttpRequestOptions.DisableTlsValidation
-            }).WaitAsync(linkedCts.Token).ConfigureAwait(false);
-            var page = await context.NewPageAsync().WaitAsync(linkedCts.Token).ConfigureAwait(false);
-            await page.GotoAsync(url, new PageGotoOptions
-            {
-                WaitUntil = WaitUntilState.NetworkIdle,
-                Timeout = (float)options.BrowserCaptureTimeout.TotalMilliseconds
-            }).WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                IgnoreHTTPSErrors = options.HttpRequestOptions.DisableTlsValidation,
+                LoadState = HtmlBrowserLoadState.NetworkIdle,
+                Timeout = (int)Math.Min(int.MaxValue, options.BrowserCaptureTimeout.TotalMilliseconds)
+            }, linkedCts.Token).ConfigureAwait(false);
+            var page = session.Page;
 
             if (options.BrowserPostLoadDelay > TimeSpan.Zero)
             {

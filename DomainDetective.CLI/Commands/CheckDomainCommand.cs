@@ -16,7 +16,7 @@ namespace DomainDetective.CLI;
 /// </summary>
 internal sealed class CheckDomainCommand : AsyncCommand<CheckDomainSettings> {
     /// <inheritdoc/>
-    protected override async Task<int> ExecuteAsync(CommandContext context, CheckDomainSettings settings, CancellationToken cancellationToken) {
+    public override async Task<int> ExecuteAsync(CommandContext context, CheckDomainSettings settings, CancellationToken cancellationToken) {
         var dnsEndpoint = settings.DnsEndpoint;
         var dnsEndpoints = CommandUtilities.ParseDnsEndpoints(settings.DnsEndpoints, out var invalidDnsEndpoints);
         if (invalidDnsEndpoints.Count > 0)
@@ -138,7 +138,7 @@ internal sealed class CheckDomainCommand : AsyncCommand<CheckDomainSettings> {
                 .ToArray();
         }
 
-        await CommandUtilities.RunChecks(
+        return await CommandUtilities.RunChecks(
             settings.Domains,
             selected.Length > 0 ? selected : null,
             settings.CheckHttp,
@@ -162,6 +162,5 @@ internal sealed class CheckDomainCommand : AsyncCommand<CheckDomainSettings> {
             subdomainsResolutionMinIntervalMs: settings.SubdomainsResolutionMinIntervalMs,
             cancellationToken: cancellationToken);
 
-        return 0;
     }
 }

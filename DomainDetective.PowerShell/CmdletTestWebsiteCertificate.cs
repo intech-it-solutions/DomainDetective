@@ -8,6 +8,14 @@ namespace DomainDetective.PowerShell {
     ///   <summary>Check HTTPS certificate.</summary>
     ///   <code>Test-DDDomainCertificate -Url https://example.com</code>
     /// </example>
+    /// <example>
+    ///   <summary>Check which websites negotiate post-quantum key exchange (X25519MLKEM768) and which still accept TLS 1.2 or older.</summary>
+    ///   <code>'https://example.com', 'https://example.org' | ForEach-Object { Test-DDDomainCertificate -Url $_ } | Select-Object Url, PostQuantumKeyExchange, @{ Name = 'Tls12OrOlder'; Expression = { $_.PostQuantumKeyExchange.Tls12OrOlderOffered } }</code>
+    /// </example>
+    /// <example>
+    ///   <summary>Find websites served through a P-256 CA key.</summary>
+    ///   <code>'https://example.com', 'https://example.org' | ForEach-Object { Test-DDDomainCertificate -Url $_ } | Where-Object ChromeP256Verdict -eq 'Affected' | Select-Object Url, ChromeP256Ca</code>
+    /// </example>
 [Cmdlet(VerbsDiagnostic.Test, "DDDomainCertificate", DefaultParameterSetName = "Url")]
 [Alias("Test-DomainCertificate")]
     public sealed class CmdletTestWebsiteCertificate : ExportableAsyncPSCmdlet {
@@ -40,7 +48,7 @@ namespace DomainDetective.PowerShell {
             _logger = new InternalLogger(false);
             var internalLoggerPowerShell = new InternalLoggerPowerShell(_logger, this.WriteVerbose, this.WriteWarning, this.WriteDebug, this.WriteError, this.WriteProgress, this.WriteInformation);
             internalLoggerPowerShell.ResetActivityIdCounter();
-            _healthCheck = new DomainHealthCheck(DnsEndpoint, _logger);
+            _healthCheck = new DomainHealthCheck(DnsEndpoint, _logger);
             ApplyExecutionOptions(_healthCheck);
             return Task.CompletedTask;
         }
@@ -68,11 +76,14 @@ namespace DomainDetective.PowerShell {
                         $"Website Certificate Report - {Url}",
                         OpenInBrowser.IsPresent || ExportDefaults.OpenInBrowser,
                         TryOpenReport,
-                        out hadUnsupportedFormats);
+                        out hadUnsupportedFormats,
+                        CancelToken);
 
                     if (hadUnsupportedFormats) {
                         await ExportNotImplementedAsync("Test-DDDomainCertificate");
                     }
+                } catch (System.OperationCanceledException) {
+                    throw;
                 } catch (System.Exception ex) {
                     WriteWarning($"Website certificate export failed: {ex.Message}");
                 }
@@ -80,4 +91,3 @@ namespace DomainDetective.PowerShell {
         }
     }
 }
-

@@ -41,6 +41,21 @@ Assessment plan for AI crawler and agent readiness checks, including robots, llm
 ### 13. [SITEMAP.MD](SITEMAP.MD)
 Sitemap XML discovery, validation, URL probing, indexing signals, canonical mismatches, and report output.
 
+### 14. [Certificate rule packs](certificate-rule-packs.md)
+Versioned technical classification data, deployment overlays, traceable hits and reconciled source-observation counts.
+
+### 15. [Certificate probe profiles](certificate-probe-profiles.md)
+Direct TLS, SMTP STARTTLS and FTP TLS collection with independent endpoint/profile/vantage identities.
+
+### 16. [DOMAIN_RISK_PROFILE.MD](DOMAIN_RISK_PROFILE.MD)
+Risk score and confidence per domain from registration, reputation, CT, DNS and network evidence; hosting and CDN ranges; CT from DDCT.
+
+### 17. [HOST_DNS_STATE.MD](HOST_DNS_STATE.MD)
+Per-name DNS state for large host inventories: public or internal addresses, missing names, dangling CNAMEs and resolver failures, with stable codes.
+
+### 18. [DNS_RESOLVERS.MD](DNS_RESOLVERS.MD)
+How public resolvers answer for a domain: missing names, failures, policy blocks and DNSSEC errors, with Extended DNS Error names.
+
 ## Main TODO
 The comprehensive TODO for the reporting system is located at:
 **[../TODO.md](../TODO.md)**
@@ -64,8 +79,8 @@ This includes:
 
 ### Report Formats
 - HTML (interactive, default)
-- PDF (planned through OfficeIMO)
 - Word (editable document)
+- PDF (the Word document converted through OfficeIMO, including final TOC page numbers)
 - Excel (data analysis)
 - Markdown (documentation)
 - JSON (data export)

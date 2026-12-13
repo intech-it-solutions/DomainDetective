@@ -8,6 +8,15 @@ namespace DomainDetective.Toolbox.Components.Tools.Overview;
 
 internal static class DomainOverviewPresentation
 {
+    private const string WebSection = "Web and registration";
+    private const string ExposureSection = "Exposure";
+    private const string NotChecked = "Not checked";
+
+    // A section this run could not assess (for example in the browser edition) carries empty evidence objects.
+    // Cards must say it was not checked instead of reading those empty objects as offline, missing or zero.
+    private static bool IsUnavailable(DomainOverviewInfo info, string section) =>
+        info.UnavailableSections.Any(item => string.Equals(item, section, StringComparison.OrdinalIgnoreCase));
+
     public static IReadOnlyList<DomainOverviewDetailCardView> BuildSnapshotCards(DomainOverviewInfo? info)
     {
         if (info == null)
@@ -45,19 +54,20 @@ internal static class DomainOverviewPresentation
             lines.Add("DNS provider: " + info.DnsProvider);
         }
 
+        var webChecked = !IsUnavailable(info, WebSection);
         var failingChecks = info.MailDnsChecks
-            .Concat(info.WebRegistrationChecks)
+            .Concat(webChecked ? info.WebRegistrationChecks : Array.Empty<AggregateCheckStatusInfo>())
             .Where(static check => check.State == AggregateCheckState.Fail || check.State == AggregateCheckState.Warning)
             .Take(4)
             .Select(static check => check.Label + ": " + check.Value + " (" + check.Detail + ")");
         lines.AddRange(failingChecks);
 
-        if (lines.Count < 5 && info.DaysUntilExpiration.HasValue)
+        if (lines.Count < 5 && webChecked && info.DaysUntilExpiration.HasValue)
         {
             lines.Add("Registration: " + FormatExpiryLabel(info.DaysUntilExpiration.Value));
         }
 
-        if (lines.Count < 5 && info.SubdomainCount > 0)
+        if (lines.Count < 5 && !IsUnavailable(info, ExposureSection) && info.SubdomainCount > 0)
         {
             lines.Add("Subdomains observed: " + info.SubdomainCount);
         }
@@ -85,7 +95,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Assessments",
             ValueLabel = info.TotalAssessments.ToString(),
-            Summary = "DD merged mail, web, registration, and exposure findings into the overview assessment count shown here.",
+            Summary = "DomainDetective merged mail, web, registration, and exposure findings into the overview assessment count shown here.",
             Tags = new[]
             {
                 "Warnings: " + info.WarningCount,
@@ -109,7 +119,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Mail and DNS",
             ValueLabel = passCount + " pass",
-            Summary = "The mail and DNS posture combines SPF, DKIM, DMARC, MX, transport policy, and DNS infrastructure into one DD control surface.",
+            Summary = "The mail and DNS posture combines SPF, DKIM, DMARC, MX, transport policy, and DNS infrastructure into one control surface.",
             Tags = new[]
             {
                 "Failing controls: " + failCount,
@@ -121,6 +131,18 @@ internal static class DomainOverviewPresentation
 
     private static DomainOverviewDetailCardView BuildWebSnapshotCard(DomainOverviewInfo info)
     {
+        if (IsUnavailable(info, WebSection))
+        {
+            return new DomainOverviewDetailCardView
+            {
+                Title = "Web posture",
+                ValueLabel = NotChecked,
+                Summary = "This run did not request the website, so HTTP posture, the certificate and security.txt are unknown. The PowerShell module and CLI include them.",
+                Tags = new[] { "HTTP: not checked", "Security.txt: not checked" },
+                Samples = Array.Empty<string>()
+            };
+        }
+
         var samples = new List<string>();
         if (info.HttpReachable)
         {
@@ -137,7 +159,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Web posture",
             ValueLabel = info.HttpReachable ? "Grade " + info.HttpGrade : "Offline",
-            Summary = "DD blends HTTP reachability, certificate posture, and disclosure metadata to summarize the exposed web surface.",
+            Summary = "DomainDetective blends HTTP reachability, certificate posture, and disclosure metadata to summarize the exposed web surface.",
             Tags = new[]
             {
                 info.HttpReachable ? "HTTP reachable" : "HTTP not reachable",
@@ -159,7 +181,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Providers",
             ValueLabel = FormatProviderValue(info.MailProvider),
-            Summary = "Mail routing, authoritative DNS, and detected DNS application fingerprints shape the provider footprint DD reports here.",
+            Summary = "Mail routing, authoritative DNS, and detected DNS application fingerprints shape the provider footprint DomainDetective reports here.",
             Tags = new[]
             {
                 "DNS: " + FormatProviderValue(info.DnsProvider),
@@ -171,6 +193,18 @@ internal static class DomainOverviewPresentation
 
     private static DomainOverviewDetailCardView BuildExposureSnapshotCard(DomainOverviewInfo info)
     {
+        if (IsUnavailable(info, ExposureSection))
+        {
+            return new DomainOverviewDetailCardView
+            {
+                Title = "Exposure",
+                ValueLabel = NotChecked,
+                Summary = "This run did not search for subdomains, so the exposure surface is unknown. The PowerShell module and CLI include subdomain discovery.",
+                Tags = new[] { "Detected apps: " + info.DetectedApplicationCount, "Subdomains: not checked" },
+                Samples = Array.Empty<string>()
+            };
+        }
+
         var samples = (info.SubdomainSample ?? Array.Empty<string>())
             .Take(3)
             .ToArray();
@@ -179,7 +213,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Exposure",
             ValueLabel = info.SubdomainCount + " subdomains",
-            Summary = "DD uses subdomain discovery and external application clues to outline the domain’s visible exposure surface.",
+            Summary = "DomainDetective uses subdomain discovery and external application clues to outline the domain’s visible exposure surface.",
             Tags = new[]
             {
                 "Detected apps: " + info.DetectedApplicationCount,
@@ -191,6 +225,18 @@ internal static class DomainOverviewPresentation
 
     private static DomainOverviewDetailCardView BuildRegistrationSnapshotCard(DomainOverviewInfo info)
     {
+        if (IsUnavailable(info, WebSection))
+        {
+            return new DomainOverviewDetailCardView
+            {
+                Title = "Registration",
+                ValueLabel = NotChecked,
+                Summary = "This run did not query registration data, so the registrar and expiry are unknown. The PowerShell module and CLI include RDAP.",
+                Tags = new[] { "Registration: not checked" },
+                Samples = Array.Empty<string>()
+            };
+        }
+
         var samples = new List<string>();
         if (info.Rdap != null && !string.IsNullOrWhiteSpace(info.Rdap.Registrar))
         {
@@ -203,7 +249,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Registration",
             ValueLabel = info.DaysUntilExpiration.HasValue ? FormatExpiryLabel(info.DaysUntilExpiration.Value) : "Expiry unknown",
-            Summary = "Registration timing, registrar context, and DD hinting combine here to summarize the registration and lifecycle posture.",
+            Summary = "Registration timing, registrar context, and hinting combine here to summarize the registration and lifecycle posture.",
             Tags = new[]
             {
                 "Hints: " + (info.Summary?.Hints?.Count ?? 0),
@@ -220,12 +266,16 @@ internal static class DomainOverviewPresentation
             return Array.Empty<DomainOverviewDetailCardView>();
         }
 
-        var cards = new List<DomainOverviewDetailCardView>
+        var cards = new List<DomainOverviewDetailCardView> { BuildProviderNotesCard(info) };
+        if (!IsUnavailable(info, WebSection))
         {
-            BuildProviderNotesCard(info),
-            BuildWebRegistrationNotesCard(info),
-            BuildExposureNotesCard(info)
-        };
+            cards.Add(BuildWebRegistrationNotesCard(info));
+        }
+
+        if (!IsUnavailable(info, ExposureSection))
+        {
+            cards.Add(BuildExposureNotesCard(info));
+        }
 
         return cards.Where(static card => card.Tags.Count > 0 || card.Samples.Count > 0).ToArray();
     }
@@ -289,7 +339,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Provider notes",
             ValueLabel = info.DetectedApplicationCount + " provider hints",
-            Summary = "DD combined DNS inventory, routing, and application fingerprints to summarize the provider footprint behind this domain.",
+            Summary = "DomainDetective combined DNS inventory, routing, and application fingerprints to summarize the provider footprint behind this domain.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -325,7 +375,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Web and registration notes",
             ValueLabel = info.HttpReachable ? "Grade " + info.HttpGrade : "Offline",
-            Summary = "DD blended web reachability, certificate/security metadata, and registration timing into these posture notes.",
+            Summary = "DomainDetective blended web reachability, certificate/security metadata, and registration timing into these posture notes.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -364,7 +414,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Exposure notes",
             ValueLabel = info.SubdomainCount + " subdomain(s)",
-            Summary = "DD used subdomain discovery, naming sensitivity, and certificate context to summarize the external exposure profile.",
+            Summary = "DomainDetective used subdomain discovery, naming sensitivity, and certificate context to summarize the external exposure profile.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -384,17 +434,18 @@ internal static class DomainOverviewPresentation
             BuildApplicationFootprintCard(info)
         };
 
-        if (info.Http != null || info.Certificate != null || info.SecurityTxt != null)
+        var webChecked = !IsUnavailable(info, WebSection);
+        if (webChecked && (info.Http != null || info.Certificate != null || info.SecurityTxt != null))
         {
             cards.Add(BuildWebEvidenceCard(info));
         }
 
-        if (info.Subdomains != null && info.Subdomains.SubdomainCount > 0)
+        if (!IsUnavailable(info, ExposureSection) && info.Subdomains != null && info.Subdomains.SubdomainCount > 0)
         {
             cards.Add(BuildExposureEvidenceCard(info.Subdomains));
         }
 
-        if (info.Rdap != null)
+        if (webChecked && info.Rdap != null)
         {
             cards.Add(BuildRegistrationEvidenceCard(info.Rdap));
         }
@@ -415,12 +466,12 @@ internal static class DomainOverviewPresentation
             BuildProviderSurfaceCard(info)
         };
 
-        if (info.Http != null || info.Certificate != null || info.SecurityTxt != null || info.Rdap != null || info.Dnsbl != null)
+        if (!IsUnavailable(info, WebSection) && (info.Http != null || info.Certificate != null || info.SecurityTxt != null || info.Rdap != null || info.Dnsbl != null))
         {
             cards.Add(BuildWebRegistrationSurfaceCard(info));
         }
 
-        if (info.Subdomains != null && info.Subdomains.SubdomainCount > 0)
+        if (!IsUnavailable(info, ExposureSection) && info.Subdomains != null && info.Subdomains.SubdomainCount > 0)
         {
             cards.Add(BuildExposureSurfaceCard(info.Subdomains));
         }
@@ -430,13 +481,12 @@ internal static class DomainOverviewPresentation
 
     private static DomainOverviewDetailCardView BuildSpfCard(SpfRecordInfo info)
     {
-        var tags = new List<string>
-        {
-            info.SpfRecordExists ? "Published" : "Missing",
-            info.AllMechanism ?? "No all policy"
-        };
-
-        tags.Add(info.DnsLookupsCount + "/10 lookups");
+        bool queryFailed = info.DnsQueryFailed && !info.SpfRecordExists;
+        var tags = new List<string> { queryFailed ? "Query failed" : info.SpfRecordExists ? "Published" : "Missing" };
+        if (!queryFailed) {
+            tags.Add(info.AllMechanism ?? "No all policy");
+            tags.Add(info.DnsLookupsCount + "/10 lookups");
+        }
         if (info.HasRedirect)
         {
             tags.Add("Redirect");
@@ -462,8 +512,8 @@ internal static class DomainOverviewPresentation
         return new DomainOverviewDetailCardView
         {
             Title = "SPF policy",
-            ValueLabel = info.SpfRecordExists ? (info.AllMechanism ?? "Published") : "Missing",
-            Summary = $"DD evaluated SPF structure, lookup budget, includes, and flattening posture for the domain.",
+            ValueLabel = queryFailed ? "Query failed" : info.SpfRecordExists ? (info.AllMechanism ?? "Published") : "Missing",
+            Summary = queryFailed ? "SPF discovery failed; policy presence was not established." : "DomainDetective evaluated SPF structure, lookup budget, includes, and flattening posture for the domain.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -498,7 +548,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "DKIM selectors",
             ValueLabel = selectors.Count + " selector(s)",
-            Summary = "DD checked discovered selectors for key presence, key strength, and selector record quality.",
+            Summary = "DomainDetective checked discovered selectors for key presence, key strength, and selector record quality.",
             Tags = tags,
             Samples = samples
         };
@@ -506,12 +556,13 @@ internal static class DomainOverviewPresentation
 
     private static DomainOverviewDetailCardView BuildDmarcCard(DmarcRecordInfo info)
     {
-        var tags = new List<string>
-        {
-            info.DmarcRecordExists ? "Published" : "Missing",
-            string.IsNullOrWhiteSpace(info.Policy) ? "No p=" : "p=" + info.Policy,
-            "rua " + (info.MailtoRua.Count + info.HttpRua.Count)
-        };
+        bool queryFailed = info.DnsQueryFailed && !info.DmarcRecordExists;
+        var tags = new List<string> { queryFailed ? "Query failed" : info.DmarcRecordExists ? "Published" : "Missing" };
+        if (!queryFailed) {
+            tags.Add(string.IsNullOrWhiteSpace(info.Policy) ? "No p=" : "p=" + info.Policy);
+            tags.Add("rua " + (info.MailtoRua.Count + info.HttpRua.Count));
+        }
+        if (info.DnsQueryFailed && info.DmarcRecordExists) tags.Add("Query incomplete");
 
         if (info.WeakPolicy)
         {
@@ -535,8 +586,8 @@ internal static class DomainOverviewPresentation
         return new DomainOverviewDetailCardView
         {
             Title = "DMARC policy",
-            ValueLabel = info.DmarcRecordExists ? (string.IsNullOrWhiteSpace(info.Policy) ? "Published" : info.Policy.ToUpperInvariant()) : "Missing",
-            Summary = "DD validated policy mode, alignment, and reporting destinations for the domain DMARC record.",
+            ValueLabel = queryFailed ? "Query failed" : info.DmarcRecordExists ? (string.IsNullOrWhiteSpace(info.Policy) ? "Published" : info.Policy.ToUpperInvariant()) : "Missing",
+            Summary = queryFailed ? "DMARC discovery failed; policy presence was not established." : info.DnsQueryFailed ? "A DNS query needed for full DMARC policy evaluation failed." : "DomainDetective validated policy mode, alignment, and reporting destinations for the domain DMARC record.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -565,7 +616,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "MX routing",
             ValueLabel = info.MxRecordExists ? info.MxRecords.Count + " route(s)" : "Missing",
-            Summary = "DD analyzed MX routing, provider fingerprints, redundancy, and target quality for the domain mail path.",
+            Summary = "DomainDetective analyzed MX routing, provider fingerprints, redundancy, and target quality for the domain mail path.",
             Tags = tags,
             Samples = samples
         };
@@ -629,7 +680,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Transport and trust policies",
             ValueLabel = tags.Count(static tag => !tag.StartsWith("No ", StringComparison.Ordinal)) + " enabled",
-            Summary = "DD checked transport policy, reporting, brand indicators, certificate authority policy, and TLSA posture for mail delivery hardening.",
+            Summary = "DomainDetective checked transport policy, reporting, brand indicators, certificate authority policy, and TLSA posture for mail delivery hardening.",
             Tags = tags,
             Samples = samples.Take(5).ToArray()
         };
@@ -675,7 +726,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "DNS infrastructure",
             ValueLabel = info.Dnssec?.ChainValid == true ? "Protected" : "Review needed",
-            Summary = "DD used DNSSEC validation, nameserver delegation, and SOA timing to judge baseline DNS infrastructure quality.",
+            Summary = "DomainDetective used DNSSEC validation, nameserver delegation, and SOA timing to judge baseline DNS infrastructure quality.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(5).ToArray()
         };
@@ -762,7 +813,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Provider signals",
             ValueLabel = info.DetectedApplicationCount + " app hints",
-            Summary = "DD correlated DNS inventory, mail routing, and application fingerprints to infer provider posture for this domain.",
+            Summary = "DomainDetective correlated DNS inventory, mail routing, and application fingerprints to infer provider posture for this domain.",
             Tags = new[]
             {
                 "Mail: " + FormatProviderValue(info.MailProvider),
@@ -779,7 +830,9 @@ internal static class DomainOverviewPresentation
             .Where(static check => check.State == AggregateCheckState.Fail || check.State == AggregateCheckState.Warning)
             .Take(2)
             .Select(static check => check.Label + ": " + check.Value));
-        samples.AddRange(info.WebRegistrationChecks
+        var webChecked = !IsUnavailable(info, WebSection);
+        var webChecks = webChecked ? info.WebRegistrationChecks : Array.Empty<AggregateCheckStatusInfo>();
+        samples.AddRange(webChecks
             .Where(static check => check.State == AggregateCheckState.Fail || check.State == AggregateCheckState.Warning)
             .Take(2)
             .Select(static check => check.Label + ": " + check.Value));
@@ -787,12 +840,12 @@ internal static class DomainOverviewPresentation
         return new DomainOverviewDetailCardView
         {
             Title = "Evidence coverage",
-            ValueLabel = (info.MailDnsChecks.Count + info.WebRegistrationChecks.Count) + " control findings",
-            Summary = "DD combined mail, DNS, web, registration, and exposure checks into the domain posture shown on this page. This card summarizes how broad that evidence set was.",
+            ValueLabel = (info.MailDnsChecks.Count + webChecks.Count) + " control findings",
+            Summary = "DomainDetective combined mail, DNS, web, registration, and exposure checks into the domain posture shown on this page. This card summarizes how broad that evidence set was.",
             Tags = new[]
             {
                 "Mail/DNS checks: " + info.MailDnsChecks.Count,
-                "Web/registration checks: " + info.WebRegistrationChecks.Count,
+                webChecked ? "Web/registration checks: " + webChecks.Count : "Web/registration: not checked",
                 "Assessments: " + info.TotalAssessments
             },
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
@@ -821,12 +874,12 @@ internal static class DomainOverviewPresentation
         {
             Title = "Provider and app surface",
             ValueLabel = info.DetectedApplicationCount + " app hint(s)",
-            Summary = "Provider, routing, and third-party application evidence all contributed to DD's view of the domain's public operating surface.",
+            Summary = "Provider, routing, and third-party application evidence all contributed to DomainDetective's view of the domain's public operating surface.",
             Tags = new[]
             {
                 "Mail: " + FormatProviderValue(info.MailProvider),
                 "DNS: " + FormatProviderValue(info.DnsProvider),
-                "Subdomains: " + info.SubdomainCount
+                IsUnavailable(info, ExposureSection) ? "Subdomains: not checked" : "Subdomains: " + info.SubdomainCount
             },
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(5).ToArray()
         };
@@ -875,7 +928,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Web and registration surface",
             ValueLabel = enabledCount + " core sources available",
-            Summary = "DD blended HTTP, certificate, disclosure, DNSBL, and RDAP sources to judge the outward-facing web and registration surface for this domain.",
+            Summary = "DomainDetective blended HTTP, certificate, disclosure, DNSBL, and RDAP sources to judge the outward-facing web and registration surface for this domain.",
             Tags = new[]
             {
                 info.HttpReachable ? "HTTP reachable" : "HTTP offline",
@@ -899,7 +952,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Exposure surface",
             ValueLabel = subdomains.SubdomainCount + " subdomain(s)",
-            Summary = "DD used discovered subdomains, naming sensitivity, resolution status, and certificate observations to judge the domain's exposure footprint.",
+            Summary = "DomainDetective used discovered subdomains, naming sensitivity, resolution status, and certificate observations to judge the domain's exposure footprint.",
             Tags = new[]
             {
                 "Resolving: " + subdomains.ResolvesCount,
@@ -929,7 +982,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Mail and DNS posture",
             ValueLabel = info.MailDnsChecks.Count(static check => check.State == AggregateCheckState.Pass) + " pass",
-            Summary = "DD combined SPF, DKIM, DMARC, MX, transport policy, and authoritative DNS checks into the mail-security posture shown on this page.",
+            Summary = "DomainDetective combined SPF, DKIM, DMARC, MX, transport policy, and authoritative DNS checks into the mail-security posture shown on this page.",
             Tags = info.MailDnsChecks
                 .Select(static check => check.Label + " " + check.Value)
                 .Take(5)
@@ -960,7 +1013,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Web posture evidence",
             ValueLabel = info.HttpReachable ? "Grade " + info.HttpGrade : "Offline",
-            Summary = "HTTP response behavior, TLS certificate posture, and disclosure controls contribute to the web-facing DD assessment for the domain.",
+            Summary = "HTTP response behavior, TLS certificate posture, and disclosure controls contribute to the web-facing assessment for the domain.",
             Tags = BuildWebEvidenceTags(info),
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(5).ToArray()
         };
@@ -984,8 +1037,8 @@ internal static class DomainOverviewPresentation
             Title = "Registration evidence",
             ValueLabel = info.RecordAvailable ? FormatDays(info.DaysUntilExpiration, "Available") : "Unavailable",
             Summary = info.RecordAvailable
-                ? "RDAP data contributed registrar, expiry, status, and contact evidence to the DD overview."
-                : "Registration evidence was not available during the DD run.",
+                ? "RDAP data contributed registrar, expiry, status, and contact evidence to the overview."
+                : "Registration evidence was not available during the run.",
             Tags = new[]
             {
                 "Registrar: " + (string.IsNullOrWhiteSpace(info.Registrar) ? "Unknown" : info.Registrar),
@@ -1008,11 +1061,11 @@ internal static class DomainOverviewPresentation
         {
             Title = "Application footprint evidence",
             ValueLabel = info.DetectedApplicationCount + " detected",
-            Summary = "DD used DNS application fingerprints to infer third-party services and provider overlap across the domain.",
+            Summary = "DomainDetective used DNS application fingerprints to infer third-party services and provider overlap across the domain.",
             Tags = new[]
             {
                 info.DetectedApplicationCount + " application match(es)",
-                info.SubdomainCount + " subdomain(s)"
+                IsUnavailable(info, ExposureSection) ? "Subdomains: not checked" : info.SubdomainCount + " subdomain(s)"
             },
             Samples = applications
         };
@@ -1031,7 +1084,7 @@ internal static class DomainOverviewPresentation
         {
             Title = "Exposure evidence",
             ValueLabel = subdomains.SubdomainCount + " found",
-            Summary = "Certificate transparency, resolver checks, and certificate signals drive the exposure picture in this DD overview.",
+            Summary = "Certificate transparency, resolver checks, and certificate signals drive the exposure picture in this overview.",
             Tags = new[]
             {
                 subdomains.ResolvesCount + " resolving",
@@ -1088,7 +1141,7 @@ internal static class DomainOverviewPresentation
             ValueLabel = info.IsReachable ? "Grade " + info.Grade : "Offline",
             Summary = info.IsReachable
                 ? $"Reachable over {(string.IsNullOrWhiteSpace(info.ProtocolVersion) ? "HTTP" : info.ProtocolVersion)} with {(info.HstsPresent ? "HSTS enabled" : "no HSTS")} and {missingCount} missing security header(s)."
-                : (string.IsNullOrWhiteSpace(info.FailureReason) ? "HTTP endpoint was not reachable during the DD run." : info.FailureReason),
+                : (string.IsNullOrWhiteSpace(info.FailureReason) ? "HTTP endpoint was not reachable during the run." : info.FailureReason),
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };
@@ -1233,7 +1286,7 @@ internal static class DomainOverviewPresentation
             ValueLabel = info.RecordAvailable ? FormatDays(info.DaysUntilExpiration, "Available") : "Unavailable",
             Summary = info.RecordAvailable
                 ? $"Registration data is available from {(string.IsNullOrWhiteSpace(info.Registrar) ? "the registrar" : info.Registrar)} with {(info.StatusValues?.Count ?? 0)} status value(s)."
-                : "Registration data was not available during the DD run.",
+                : "Registration data was not available during the run.",
             Tags = tags,
             Samples = samples.Where(static item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToArray()
         };

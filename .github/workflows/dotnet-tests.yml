@@ -26,7 +26,15 @@ env:
   NET8_SOLUTION_FILTER: 'DomainDetective.Net8.slnf'
 
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-changes.yml
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.build == 'true')) }}
     name: ${{ matrix.os }} / ${{ matrix.framework }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -172,11 +180,11 @@ jobs:
 
       - name: Run tests (DomainDetective.Tests) (net472)
         if: matrix.framework == 'net472'
-        run: dotnet test DomainDetective.Tests/DomainDetective.Tests.csproj --configuration ${{ env.BUILD_CONFIGURATION }} --framework ${{ matrix.framework }} --no-build --verbosity ${{ env.TEST_VERBOSITY }} --logger "console;verbosity=${{ env.TEST_VERBOSITY }}" --logger trx --filter "FullyQualifiedName!~DomainDetective.Tests.TestDnssecRecordValidation"
+        run: dotnet test DomainDetective.Tests/DomainDetective.Tests.csproj --configuration ${{ env.BUILD_CONFIGURATION }} --framework ${{ matrix.framework }} --no-build --verbosity ${{ env.TEST_VERBOSITY }} --logger "console;verbosity=${{ env.TEST_VERBOSITY }}" --logger trx --blame-hang-timeout 5m --blame-hang-dump-type none --filter "FullyQualifiedName!~DomainDetective.Tests.TestDnssecRecordValidation"
 
       - name: Run tests (DomainDetective.Tests) (modern .NET)
         if: matrix.framework != 'net472'
-        run: dotnet test DomainDetective.Tests/DomainDetective.Tests.csproj --configuration ${{ env.BUILD_CONFIGURATION }} --framework ${{ matrix.framework }} --no-build --verbosity ${{ env.TEST_VERBOSITY }} --logger "console;verbosity=${{ env.TEST_VERBOSITY }}" --logger trx --collect:"XPlat Code Coverage"
+        run: dotnet test DomainDetective.Tests/DomainDetective.Tests.csproj --configuration ${{ env.BUILD_CONFIGURATION }} --framework ${{ matrix.framework }} --no-build --verbosity ${{ env.TEST_VERBOSITY }} --logger "console;verbosity=${{ env.TEST_VERBOSITY }}" --logger trx --blame-hang-timeout 5m --blame-hang-dump-type none --collect:"XPlat Code Coverage"
 
       - name: Run tests (DomainDetective.CLI.Tests)
         if: matrix.run_cli_tests == true
@@ -201,7 +209,7 @@ jobs:
 
           $trxFiles | ForEach-Object {
             try {
-              Select-Xml -Path $_.FullName -XPath "//UnitTestResult[@outcome='Failed']" |
+              Select-Xml -Path $_.FullName -XPath "//*[local-name()='UnitTestResult'][@outcome='Failed']" |
                 ForEach-Object {
                   $name = $_.Node.testName
                   $msg = $_.Node.Output.ErrorInfo.Message ?? "No error message available"
@@ -222,22 +230,20 @@ jobs:
 
       - name: Upload test results
         uses: actions/upload-artifact@v7
-        if: always()
+        if: ${{ !cancelled() && (failure() || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
         with:
+          retention-days: 1
           name: test-results-${{ matrix.os }}-${{ matrix.framework }}
-          path: '**/*.trx'
+          path: |
+            **/*.trx
+            **/Sequence_*.xml
 
       - name: Upload coverage reports
         uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: coverage-reports-${{ matrix.os }}-${{ matrix.framework }}
-          path: '**/coverage.cobertura.xml'
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
-        if: always()
+        if: ${{ !cancelled() && (failure() || github.event_name == 'workflow_dispatch') }}
         continue-on-error: true
         with:
-          files: '**/coverage.cobertura.xml'
-          fail_ci_if_error: false
+          retention-days: 1
+          name: coverage-reports-${{ matrix.os }}-${{ matrix.framework }}
+          path: '**/coverage.cobertura.xml'
